@@ -7,36 +7,107 @@ import requests
 from storage import upsert_applications
 
 PLANIT_URL = "https://www.planit.org.uk/api/applics/json"
+PLANIT_AREAS_URL = "https://www.planit.org.uk/api/areas/json"
 PLANNING_DATA_URL = "https://www.planning.data.gov.uk/entity.json"
-USER_AGENT = "UKPlanningIntelligence/0.2 (planning research; respectful public-data collection)"
+USER_AGENT = "UKPlanningIntelligence/0.3 (planning research; respectful public-data collection)"
 MAX_LOOKBACK_DAYS = 1825  # 5 years
 
-DEFAULT_AUTHORITIES = [
-    "North Northamptonshire", "West Northamptonshire", "Leicester", "Rutland",
-    "Blaby", "Charnwood", "Harborough", "Hinckley and Bosworth", "Melton",
-    "North West Leicestershire", "Oadby and Wigston",
-    "Warwick", "Stratford-on-Avon", "Rugby", "Nuneaton and Bedworth", "North Warwickshire",
-    "Birmingham", "Coventry", "Solihull", "Wolverhampton", "Dudley", "Walsall", "Sandwell",
-    "Nottingham", "Ashfield", "Bassetlaw", "Broxtowe", "Gedling", "Mansfield", "Newark and Sherwood", "Rushcliffe",
-    "Derby", "Amber Valley", "Bolsover", "Chesterfield", "Derbyshire Dales", "Erewash", "High Peak", "North East Derbyshire", "South Derbyshire",
+FALLBACK_UK_AUTHORITIES = [
+    # East Midlands
+    "Amber Valley", "Ashfield", "Bassetlaw", "Blaby", "Bolsover", "Boston", "Broxtowe",
+    "Charnwood", "Chesterfield", "Derby", "Derbyshire Dales", "East Lindsey", "Erewash",
+    "Gedling", "Harborough", "High Peak", "Hinckley and Bosworth", "Leicester", "Lincoln",
+    "Mansfield", "Melton", "Newark and Sherwood", "North East Derbyshire", "North Kesteven",
+    "North Northamptonshire", "North West Leicestershire", "Nottingham", "Oadby and Wigston",
+    "Rushcliffe", "Rutland", "South Derbyshire", "South Holland", "South Kesteven",
+    "West Lindsey", "West Northamptonshire",
+    # West Midlands
+    "Birmingham", "Bromsgrove", "Cannock Chase", "Coventry", "Dudley", "East Staffordshire",
+    "Herefordshire", "Lichfield", "Malvern Hills", "Newcastle-under-Lyme", "North Warwickshire",
+    "Nuneaton and Bedworth", "Redditch", "Rugby", "Sandwell", "Shropshire", "Solihull",
+    "South Staffordshire", "Stafford", "Staffordshire Moorlands", "Stoke-on-Trent",
+    "Stratford-on-Avon", "Tamworth", "Telford and Wrekin", "Walsall", "Warwick",
+    "Wolverhampton", "Worcester", "Wychavon", "Wyre Forest",
+    # East of England
+    "Babergh", "Basildon", "Bedford", "Braintree", "Breckland", "Brentwood", "Broadland",
+    "Broxbourne", "Cambridge", "Castle Point", "Central Bedfordshire", "Chelmsford",
+    "Colchester", "Dacorum", "East Cambridgeshire", "East Hertfordshire", "East Suffolk",
+    "Epping Forest", "Fenland", "Great Yarmouth", "Harlow", "Hertsmere", "Huntingdonshire",
+    "Ipswich", "King's Lynn and West Norfolk", "Luton", "Maldon", "Mid Suffolk",
+    "North Hertfordshire", "North Norfolk", "Norwich", "Peterborough", "Rochford",
+    "South Cambridgeshire", "South Norfolk", "Southend-on-Sea", "St Albans", "Stevenage",
+    "Tendring", "Three Rivers", "Thurrock", "Uttlesford", "Watford", "Welwyn Hatfield",
+    "West Suffolk",
+    # Yorkshire and the Humber
+    "Barnsley", "Bradford", "Calderdale", "Craven", "Doncaster", "East Riding of Yorkshire",
+    "Hambleton", "Harrogate", "Hull", "Kirklees", "Leeds", "North East Lincolnshire",
+    "North Lincolnshire", "North Yorkshire", "Richmondshire", "Rotherham", "Ryedale",
+    "Scarborough", "Selby", "Sheffield", "Wakefield", "York",
+    # North West
+    "Blackburn with Darwen", "Blackpool", "Bolton", "Burnley", "Bury", "Cheshire East",
+    "Cheshire West and Chester", "Chorley", "Cumberland", "Fylde", "Halton", "Hyndburn",
+    "Knowsley", "Lancaster", "Liverpool", "Manchester", "Oldham", "Pendle", "Preston",
+    "Ribble Valley", "Rochdale", "Rossendale", "Salford", "Sefton", "South Ribble",
+    "St Helens", "Stockport", "Tameside", "Trafford", "Warrington", "West Lancashire",
+    "Westmorland and Furness", "Wigan", "Wirral", "Wyre",
+    # North East
+    "County Durham", "Darlington", "Gateshead", "Hartlepool", "Middlesbrough",
+    "Newcastle upon Tyne", "North Tyneside", "Northumberland", "Redcar and Cleveland",
+    "South Tyneside", "Stockton-on-Tees", "Sunderland",
+    # South East
+    "Adur", "Arun", "Ashford", "Basingstoke and Deane", "Bracknell Forest",
+    "Brighton and Hove", "Buckinghamshire", "Canterbury", "Cherwell", "Chichester",
+    "Crawley", "Dartford", "Dover", "East Hampshire", "Eastbourne", "Eastleigh",
+    "Elmbridge", "Epsom and Ewell", "Fareham", "Folkestone and Hythe", "Gosport",
+    "Gravesham", "Guildford", "Hart", "Hastings", "Havant", "Horsham", "Isle of Wight",
+    "Lewes", "Maidstone", "Medway", "Mid Sussex", "Milton Keynes", "Mole Valley",
+    "New Forest", "Oxford", "Portsmouth", "Reading", "Reigate and Banstead", "Rother",
+    "Runnymede", "Rushmoor", "Sevenoaks", "Slough", "South Oxfordshire", "Southampton",
+    "Spelthorne", "Surrey Heath", "Swale", "Tandridge", "Test Valley", "Thanet",
+    "Tonbridge and Malling", "Tunbridge Wells", "Vale of White Horse", "Waverley",
+    "Wealden", "West Berkshire", "West Oxfordshire", "Winchester", "Windsor and Maidenhead",
+    "Woking", "Wokingham", "Worthing",
+    # South West
+    "Bath and North East Somerset", "Bournemouth, Christchurch and Poole", "Bristol",
+    "Cheltenham", "Cornwall", "Cotswold", "Dorset", "East Devon", "Exeter",
+    "Forest of Dean", "Gloucester", "Isles of Scilly", "Mid Devon", "North Devon",
+    "North Somerset", "Plymouth", "Somerset", "South Gloucestershire", "South Hams",
+    "Stroud", "Swindon", "Teignbridge", "Tewkesbury", "Torbay", "Torridge",
+    "West Devon", "Wiltshire",
+    # London Boroughs & Corporations
+    "Barking and Dagenham", "Barnet", "Bexley", "Brent", "Bromley", "Camden",
+    "City of London", "Croydon", "Ealing", "Enfield", "Greenwich", "Hackney",
+    "Hammersmith and Fulham", "Haringey", "Harrow", "Havering", "Hillingdon",
+    "Hounslow", "Islington", "Kensington and Chelsea", "Kingston upon Thames",
+    "Lambeth", "Lewisham", "Merton", "Newham", "Old Oak and Park Royal",
+    "Redbridge", "Richmond upon Thames", "Southwark", "Sutton", "Tower Hamlets",
+    "Waltham Forest", "Wandsworth", "Westminster",
+    # Wales
+    "Blaenau Gwent", "Bridgend", "Caerphilly", "Cardiff", "Carmarthenshire",
+    "Ceredigion", "Conwy", "Denbighshire", "Flintshire", "Gwynedd", "Isle of Anglesey",
+    "Merthyr Tydfil", "Monmouthshire", "Neath Port Talbot", "Newport", "Pembrokeshire",
+    "Powys", "Rhondda Cynon Taf", "Swansea", "Torfaen", "Vale of Glamorgan", "Wrexham",
+    # Scotland
+    "Aberdeen", "Aberdeenshire", "Angus", "Argyll and Bute", "Clackmannanshire",
+    "Dumfries and Galloway", "Dundee", "East Ayrshire", "East Dunbartonshire",
+    "East Lothian", "East Renfrewshire", "Edinburgh", "Falkirk", "Fife", "Glasgow",
+    "Highland", "Inverclyde", "Midlothian", "Moray", "Na h-Eileanan Siar",
+    "North Ayrshire", "North Lanarkshire", "Orkney", "Perth and Kinross",
+    "Renfrewshire", "Scottish Borders", "Shetland", "South Ayrshire",
+    "South Lanarkshire", "Stirling", "West Dunbartonshire", "West Lothian",
+    # Northern Ireland
+    "Antrim and Newtownabbey", "Ards and North Down", "Armagh City, Banbridge and Craigavon",
+    "Belfast", "Causeway Coast and Glens", "Derry City and Strabane",
+    "Fermanagh and Omagh", "Lisburn and Castlereagh", "Mid and East Antrim",
+    "Mid Ulster", "Newry, Mourne and Down",
 ]
+
+DEFAULT_AUTHORITIES = FALLBACK_UK_AUTHORITIES
 
 KEYWORDS = [
     "warehouse", "distribution centre", "distribution center", "logistics", "storage and distribution",
     "B8", "industrial unit", "fulfilment", "fulfillment", "automated storage", "materials handling",
     "material handling", "conveyor", "shuttle", "robotic", "pallet", "cold store", "cold storage",
-]
-WAREHOUSE_TERMS = [
-    "warehouse", "distribution", "logistics", "storage and distribution",
-    "fulfilment", "fulfillment", "cold store", "cold storage", "b8",
-]
-AUTOMATION_TERMS = [
-    "automated", "automation", "robot", "robotic", "conveyor", "shuttle",
-    "sorter", "goods-to-person", "goods to person", "material handling", "materials handling",
-]
-GROCERY_PHARMA_TERMS = [
-    "grocery", "supermarket", "food distribution", "pharma",
-    "pharmaceutical", "healthcare", "medical supplies",
 ]
 
 
@@ -55,6 +126,53 @@ def first(d, keys):
     return ""
 
 
+def get_list_payload(data):
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("applications", "results", "data", "items", "records", "areas", "features"):
+            if isinstance(data.get(k), list):
+                return data[k]
+    return []
+
+
+def get_all_uk_authorities() -> list[str]:
+    """Fetch the full live directory of UK planning authorities from PlanIt (~417 authorities)."""
+    names = []
+    seen = set()
+    page = 1
+    page_size = 500
+    try:
+        while page <= 5:
+            r = requests.get(
+                PLANIT_AREAS_URL,
+                params={"pg_sz": page_size, "page": page},
+                headers={"User-Agent": USER_AGENT},
+                timeout=30,
+            )
+            r.raise_for_status()
+            items = get_list_payload(r.json())
+            if not items:
+                break
+            added = 0
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                props = item.get("properties") if isinstance(item.get("properties"), dict) else item
+                name = s(first(props, ["name", "area_name", "title", "authority"]))
+                if name and name.lower() not in seen:
+                    seen.add(name.lower())
+                    names.append(name)
+                    added += 1
+            if len(items) < page_size or added == 0:
+                break
+            page += 1
+    except Exception:
+        pass
+
+    return sorted(names) if len(names) >= 100 else list(FALLBACK_UK_AUTHORITIES)
+
+
 def extract_area_sqft(text):
     t = (text or "").lower().replace(",", "")
     patterns = [
@@ -69,31 +187,6 @@ def extract_area_sqft(text):
             except ValueError:
                 pass
     return round(max(vals), 1) if vals else None
-
-
-def score_record(description, area, use_class, applicant):
-    text = " ".join([description or "", use_class or "", applicant or ""]).lower()
-    score = 0
-    if area:
-        if area >= 200000:
-            score += 25
-        elif area >= 100000:
-            score += 20
-        elif area >= 50000:
-            score += 12
-    if any(x in text for x in WAREHOUSE_TERMS):
-        score += 15
-    if "b8" in text or "storage and distribution" in text:
-        score += 15
-    if any(x in text for x in AUTOMATION_TERMS):
-        score += 15
-    if any(x in text for x in GROCERY_PHARMA_TERMS):
-        score += 15
-    if any(x in text for x in ["erection", "construction", "new build", "new building", "development of"]):
-        score += 10
-    if applicant:
-        score += 5
-    return min(score, 100)
 
 
 def normalise(item, source, council_hint=""):
@@ -136,22 +229,12 @@ def normalise(item, source, council_hint=""):
         "floor_area_sqft": area,
         "use_class": use,
         "source_url": url,
-        "tgw_score": score_record(desc, area, use, applicant),
+        "tgw_score": 0,
         "matched_keywords": ", ".join(matched),
     }
 
 
-def get_list_payload(data):
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for k in ("applications", "results", "data", "items", "records"):
-            if isinstance(data.get(k), list):
-                return data[k]
-    return []
-
-
-def fetch_planit(council, days):
+def fetch_planit(council, days, max_pages=40):
     days = min(max(int(days), 1), MAX_LOOKBACK_DAYS)
     end_dt = datetime.now(timezone.utc).date()
     start_dt = end_dt - timedelta(days=days)
@@ -160,7 +243,6 @@ def fetch_planit(council, days):
     seen_uids = set()
     page = 1
     page_size = 100
-    max_pages = 50  # Up to 5,000 records per authority for 5-year lookbacks
 
     while page <= max_pages:
         params = {
@@ -189,23 +271,34 @@ def fetch_planit(council, days):
         if len(batch) < page_size or new_in_batch == 0:
             break
         page += 1
-        time.sleep(0.25)
+        time.sleep(0.15)
 
     return all_items
 
 
-def sync_sources(sources, councils, days=30):
+def sync_sources(sources, councils, days=30, verbose=False):
     days = min(max(int(days), 1), MAX_LOOKBACK_DAYS)
     records = []
     errors = []
-    for council in councils:
+
+    if not councils or (len(councils) == 1 and councils[0].strip().upper() == "ALL"):
+        councils = get_all_uk_authorities()
+
+    is_nationwide = len(councils) >= 250
+    max_pages = 20 if (is_nationwide and days > 90) else 40
+    pause_sec = 0.15 if len(councils) > 80 else 0.3
+
+    for idx, council in enumerate(councils, start=1):
         if "PlanIt" in sources:
             try:
-                for item in fetch_planit(council, days):
+                for item in fetch_planit(council, days, max_pages=max_pages):
                     records.append(normalise(item, "PlanIt", council))
             except Exception as e:
                 errors.append(f"PlanIt / {council}: {e}")
-            time.sleep(0.35)
+            time.sleep(pause_sec)
+
+        if verbose and idx % 25 == 0:
+            print(f"Progress: {idx}/{len(councils)} authorities queried ({len(records):,} records so far)...")
 
     if "Planning Data UK" in sources:
         try:
@@ -220,7 +313,7 @@ def sync_sources(sources, councils, days=30):
             ]
             offset = 0
             allowed = {c.lower() for c in councils}
-            max_offset = 50000 if days > 365 else 10000
+            max_offset = 50000 if days > 365 else 15000
             while offset < max_offset:
                 r = requests.get(
                     PLANNING_DATA_URL,
@@ -234,25 +327,29 @@ def sync_sources(sources, councils, days=30):
                     break
                 for e in entities:
                     auth = s(first(e, ["organisation", "local-planning-authority", "authority"]))
-                    if auth and any(c in auth.lower() or auth.lower() in c for c in allowed):
+                    if is_nationwide or (auth and any(c in auth.lower() or auth.lower() in c for c in allowed)):
                         records.append(normalise(e, "Planning Data UK", auth))
                 if len(entities) < 100:
                     break
                 offset += 100
-                time.sleep(0.25)
+                time.sleep(0.2)
         except Exception as e:
             errors.append(f"Planning Data UK: {e}")
 
     saved = upsert_applications(records)
-    return {"fetched": len(records), "saved": saved, "errors": errors}
+    return {"fetched": len(records), "saved": saved, "errors": errors, "authorities_queried": len(councils)}
 
 
 if __name__ == "__main__":
     raw_days = int(os.getenv("LOOKBACK_DAYS", "30"))
     lookback = min(max(raw_days, 1), MAX_LOOKBACK_DAYS)
-    print(f"Starting UK planning scrape (lookback={lookback} days, authorities={len(DEFAULT_AUTHORITIES)})...")
-    result = sync_sources(["PlanIt", "Planning Data UK"], DEFAULT_AUTHORITIES, days=lookback)
-    print(f"Done. Fetched: {result['fetched']} | Saved/Updated: {result['saved']} | Errors: {len(result['errors'])}")
+    all_auths = get_all_uk_authorities()
+    print(f"Starting nationwide UK planning scrape (lookback={lookback} days, authorities={len(all_auths)})...")
+    result = sync_sources(["PlanIt", "Planning Data UK"], all_auths, days=lookback, verbose=True)
+    print(
+        f"Done. Authorities: {result['authorities_queried']} | "
+        f"Fetched: {result['fetched']} | Saved/Updated: {result['saved']} | Errors: {len(result['errors'])}"
+    )
     if result["errors"]:
         print("Sample errors (up to 10):")
         for err in result["errors"][:10]:
