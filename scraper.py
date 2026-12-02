@@ -9,7 +9,11 @@ from storage import upsert_applications
 PLANIT_URL = "https://www.planit.org.uk/api/applics/json"
 PLANIT_AREAS_URL = "https://www.planit.org.uk/api/areas/json"
 PLANNING_DATA_URL = "https://www.planning.data.gov.uk/entity.json"
-USER_AGENT = "UKPlanningIntelligence/0.3 (planning research; respectful public-data collection)"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 MAX_LOOKBACK_DAYS = 1825  # 5 years
 
 FALLBACK_UK_AUTHORITIES = [
@@ -136,6 +140,13 @@ def get_list_payload(data):
     return []
 
 
+def request_headers():
+    return {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, text/plain, */*",
+    }
+
+
 def get_all_uk_authorities() -> list[str]:
     """Fetch the full live directory of UK planning authorities from PlanIt (~417 authorities)."""
     names = []
@@ -147,7 +158,7 @@ def get_all_uk_authorities() -> list[str]:
             r = requests.get(
                 PLANIT_AREAS_URL,
                 params={"pg_sz": page_size, "page": page},
-                headers={"User-Agent": USER_AGENT},
+                headers=request_headers(),
                 timeout=30,
             )
             r.raise_for_status()
@@ -167,8 +178,8 @@ def get_all_uk_authorities() -> list[str]:
             if len(items) < page_size or added == 0:
                 break
             page += 1
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[scraper] Warning fetching PlanIt areas directory: {exc}")
 
     return sorted(names) if len(names) >= 100 else list(FALLBACK_UK_AUTHORITIES)
 
@@ -198,19 +209,19 @@ def normalise(item, source, council_hint=""):
                 d[k] = v
 
     desc = s(first(d, ["description", "proposal", "development_description", "name", "title", "details"]))
-    council = s(first(d, ["authority", "council", "lpa_name", "local_planning_authority"])) or council_hint
-    ref = s(first(d, ["reference", "application_reference", "app_ref", "uid", "id"]))
+    council = s(first(d, ["area_name", "authority", "council", "lpa_name", "local_planning_authority"])) or council_hint
+    ref = s(first(d, ["reference", "application_reference", "app_ref", "uid", "name", "id"]))
     address = s(first(d, ["address", "site_address", "location", "address_text", "site"]))
-    submitted = s(first(d, ["received", "received_date", "valid_date", "submitted_date", "date_received", "start_date"]))
-    status = s(first(d, ["status", "decision", "decision_status"]))
+    submitted = s(first(d, ["start_date", "received", "received_date", "valid_date", "submitted_date", "date_received"]))
+    status = s(first(d, ["status", "app_state", "decision", "decision_status"]))
     applicant = s(first(d, ["applicant", "applicant_name", "applicantname", "organisation-entity"]))
     agent = s(first(d, ["agent", "agent_name", "agentname"]))
     use = s(first(d, ["use_class", "useClass", "class"]))
-    url = s(first(d, ["url", "link", "application_url", "source_url", "web_url"]))
+    url = s(first(d, ["link", "url", "application_url", "source_url", "web_url"]))
     if url.startswith("/"):
         url = "https://www.planit.org.uk" + url
     area = extract_area_sqft(" ".join([desc, address, s(d)]))
-    source_id = ref or s(first(d, ["id", "url"])) or str(abs(hash(json.dumps(raw, sort_keys=True, default=str))))
+    source_id = ref or s(first(d, ["uid", "id", "url"])) or str(abs(hash(json.dumps(raw, sort_keys=True, default=str))))
     matched = [k for k in KEYWORDS if k.lower() in (desc + " " + s(d)).lower()]
     return {
         "source": source,
@@ -224,8 +235,8 @@ def normalise(item, source, council_hint=""):
         "agent": agent,
         "status": status,
         "submitted_date": submitted,
-        "decision_date": s(first(d, ["decision_date", "decided_date"])),
-        "application_type": s(first(d, ["application_type", "type"])),
+        "decision_date": s(first(d, ["decided_date", "decision_date"])),
+        "application_type": s(first(d, ["application_type", "app_type", "type"])),
         "floor_area_sqft": area,
         "use_class": use,
         "source_url": url,
@@ -252,15 +263,18 @@ def fetch_planit(council, days, max_pages=40):
             "pg_sz": page_size,
             "page": page,
         }
-        r = requests.get(PLANIT_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=45)
+        r = requests.get(PLANIT_URL, params=params, headers=request_headers(), timeout=45)
         r.raise_for_status()
-        batch = get_list_payload(r.json())
+        payload = r.json()
+        if isinstance(payload, dict) and payload.get("error"):
+            raise RuntimeError(f"PlanIt API error for '{council}': {payload['error']}")
+        batch = get_list_payload(payload)
         if not batch:
             break
 
         new_in_batch = 0
         for item in batch:
-            uid = s(first(item, ["uid", "reference", "application_reference", "id"])) if isinstance(item, dict) else str(item)
+            uid = s(first(item, ["uid", "reference", "application_reference", "name", "id"])) if isinstance(item, dict) else str(item)
             if uid and uid in seen_uids:
                 continue
             if uid:
@@ -291,10 +305,15 @@ def sync_sources(sources, councils, days=30, verbose=False):
     for idx, council in enumerate(councils, start=1):
         if "PlanIt" in sources:
             try:
-                for item in fetch_planit(council, days, max_pages=max_pages):
+                items = fetch_planit(council, days, max_pages=max_pages)
+                for item in items:
                     records.append(normalise(item, "PlanIt", council))
+                if verbose:
+                    print(f"[PlanIt] {council}: {len(items)} records")
             except Exception as e:
-                errors.append(f"PlanIt / {council}: {e}")
+                msg = f"PlanIt / {council}: {e}"
+                errors.append(msg)
+                print(f"[ERROR] {msg}")
             time.sleep(pause_sec)
 
         if verbose and idx % 25 == 0:
@@ -318,7 +337,7 @@ def sync_sources(sources, councils, days=30, verbose=False):
                 r = requests.get(
                     PLANNING_DATA_URL,
                     params=params + [("offset", str(offset))],
-                    headers={"User-Agent": USER_AGENT},
+                    headers=request_headers(),
                     timeout=60,
                 )
                 r.raise_for_status()
@@ -334,7 +353,9 @@ def sync_sources(sources, councils, days=30, verbose=False):
                 offset += 100
                 time.sleep(0.2)
         except Exception as e:
-            errors.append(f"Planning Data UK: {e}")
+            msg = f"Planning Data UK: {e}"
+            errors.append(msg)
+            print(f"[ERROR] {msg}")
 
     saved = upsert_applications(records)
     return {"fetched": len(records), "saved": saved, "errors": errors, "authorities_queried": len(councils)}
@@ -351,6 +372,6 @@ if __name__ == "__main__":
         f"Fetched: {result['fetched']} | Saved/Updated: {result['saved']} | Errors: {len(result['errors'])}"
     )
     if result["errors"]:
-        print("Sample errors (up to 10):")
-        for err in result["errors"][:10]:
+        print("All errors:")
+        for err in result["errors"]:
             print(" -", err)
