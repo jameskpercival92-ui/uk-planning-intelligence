@@ -7,7 +7,7 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from storage import CSV_PATH, init_storage, get_applications, get_stats
-from scraper import sync_sources, DEFAULT_AUTHORITIES
+from scraper import sync_sources, DEFAULT_AUTHORITIES, get_all_uk_authorities
 
 st.set_page_config(page_title="UK Planning Intelligence", page_icon="🏗️", layout="wide")
 init_storage()
@@ -429,7 +429,7 @@ has_gh_token = bool(get_github_token())
 
 with st.sidebar:
     st.header("Data & Refresh")
-    st.caption("Daily collection runs automatically at 06:00 UTC via GitHub Actions and saves to `data/planning_applications.csv`.")
+    st.caption("Daily collection runs automatically at 06:00 UTC via GitHub Actions (covering all ~417 UK authorities) and saves to `data/planning_applications.csv`.")
     if st.button("Reload latest CSV", use_container_width=True):
         st.rerun()
 
@@ -451,18 +451,28 @@ with st.sidebar:
         else:
             st.caption("GitHub sync is **not configured** — results stay in this session until `GITHUB_TOKEN` is added to Secrets.")
 
+        if "sidebar_councils_text" not in st.session_state:
+            st.session_state["sidebar_councils_text"] = "\n".join(DEFAULT_AUTHORITIES)
+
+        if st.button("Fetch all ~417 live PlanIt authorities", use_container_width=True):
+            with st.spinner("Loading full UK authority directory from PlanIt..."):
+                live_list = get_all_uk_authorities()
+                st.session_state["sidebar_councils_text"] = "\n".join(live_list)
+                st.success(f"Loaded {len(live_list)} UK planning authorities.")
+
         source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
         days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
-        councils_text = st.text_area("Planning authorities (one per line)", "\n".join(DEFAULT_AUTHORITIES), height=200)
+        councils_text = st.text_area("Planning authorities (one per line)", height=200, key="sidebar_councils_text")
         councils = [x.strip() for x in councils_text.splitlines() if x.strip()]
+        st.caption(f"{len(councils):,} planning authorities selected.")
         if st.button("Run collection now", type="primary", use_container_width=True):
             if not source:
                 st.error("Select at least one source.")
             else:
-                with st.spinner("Collecting planning applications. Multi-year pulls may take several minutes..."):
+                with st.spinner(f"Collecting from {len(councils):,} authorities. Multi-year or UK-wide pulls may take several minutes..."):
                     try:
                         result = sync_sources(source, councils, days)
-                        st.success(f"Collection complete. Retrieved {result['fetched']} records; saved {result['saved']}.")
+                        st.success(f"Collection complete. Retrieved {result['fetched']:,} records across {result['authorities_queried']:,} authorities; saved {result['saved']:,}.")
                         if result["errors"]:
                             st.warning(f"{len(result['errors'])} authority/source requests returned errors.")
                         if has_gh_token:
@@ -507,7 +517,6 @@ today = date.today()
 default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
 default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
 
-# Initialize filter session state defaults cleanly
 if "filter_query" not in st.session_state:
     st.session_state["filter_query"] = ""
 if "filter_statuses" not in st.session_state:
@@ -537,7 +546,6 @@ if (
     st.session_state["filter_date_to"] = default_max_date
     st.session_state["_prev_default_max"] = default_max_date
 
-# Header with global page reset button
 hdr_left, hdr_right = st.columns([4, 1])
 with hdr_left:
     st.subheader("Application pipeline")
@@ -551,7 +559,6 @@ with hdr_right:
         help="Clear all search, status, council, floor area, date filters, and reset selected lead.",
     )
 
-# Row 1: Text Search, Status, Council + Clear button
 f1, f2, f3, f_btn = st.columns([3, 2, 2, 1])
 with f1:
     query = st.text_input("Search", placeholder="Warehouse, location, ref...", key="filter_query")
@@ -572,7 +579,6 @@ with f_btn:
         help="Clear Search, Status, and Council filters.",
     )
 
-# Row 2: Floor Area (SQFT) filter boxes + Clear button
 s1, s2, s3, s4, s_btn = st.columns([2, 2, 2, 2, 1])
 with s1:
     min_sqft = st.number_input(
@@ -614,7 +620,6 @@ with s_btn:
         help="Reset Min/Max floor area, Size tier, and Stated sq ft checkbox.",
     )
 
-# Row 3: Submitted Date Range Filter + Clear Dates button
 d1, d2, d3, d_btn = st.columns([2, 2, 4, 1])
 with d1:
     date_from = st.date_input(
@@ -649,7 +654,6 @@ with d_btn:
         help="Reset Submitted from and Submitted to back to full stored date span.",
     )
 
-# Apply filters
 filtered = df.copy()
 if query:
     mask = filtered.fillna("").astype(str).apply(lambda col: col.str.contains(query, case=False, regex=False)).any(axis=1)
@@ -659,7 +663,6 @@ if statuses:
 if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
 
-# Date filter: only filter rows when the user narrows the range from defaults
 if date_from > date_to:
     st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates or click Clear dates.")
 elif date_from > default_min_date or date_to < default_max_date:
@@ -675,7 +678,6 @@ if only_with_area:
     filtered = filtered[has_area]
     has_area = pd.Series(True, index=filtered.index)
 
-# Always keep applications without a stated floor area unless 'Only show applications with stated sq ft' is checked
 area_match = pd.Series(True, index=filtered.index)
 if selected_bands:
     area_match &= filtered["size_band"].isin(selected_bands)
@@ -686,14 +688,12 @@ if max_sqft > 0:
 
 filtered = filtered[(~has_area) | area_match]
 
-# Sort newest submitted first, then largest floor area
 display_df = filtered.drop(columns=["_submitted_dt", "tgw_score"], errors="ignore").sort_values(
     ["submitted_date", "floor_area_sqft"],
     ascending=[False, False],
     na_position="last",
 ).reset_index(drop=True)
 
-# Applications with stated area metric
 known_areas = display_df["floor_area_sqft"].dropna()
 known_areas = known_areas[known_areas > 0]
 
@@ -730,7 +730,6 @@ choices = [
     for idx, r in display_df.iterrows()
 ]
 
-# Handle row click from Hover Table via query param
 qp_lead = st.query_params.get("lead")
 if qp_lead is not None and qp_lead != st.session_state["last_qp_lead"]:
     st.session_state["last_qp_lead"] = qp_lead
@@ -833,4 +832,4 @@ if not display_df.empty:
             st.link_button("Open original application", row["source_url"])
         st.write("Source:", row.get("source", ""))
 
-st.caption("UK Planning Intelligence · v0.2 (Free Stack) · Verify every lead against the original council register.")
+st.caption("UK Planning Intelligence · v0.3 (Nationwide UK Coverage) · Verify every lead against the original council register.")
