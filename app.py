@@ -15,6 +15,9 @@ init_storage()
 DEFAULT_GITHUB_REPO = "jameskpercival92-ui/uk-planning-intelligence"
 DEFAULT_GITHUB_BRANCH = "main"
 
+SORT_OPTIONS = ["Submitted date", "Area (sq ft)", "Area (sq m)"]
+DIR_OPTIONS = ["Descending (newest / largest first)", "Ascending (oldest / smallest first)"]
+
 
 def get_github_token() -> str:
     try:
@@ -112,15 +115,20 @@ def reset_whole_page(min_dt: date, max_dt: date):
     clear_core_filters()
     clear_area_filters()
     clear_date_filters(min_dt, max_dt)
+    st.session_state["sort_by"] = "Submitted date"
+    st.session_state["sort_dir"] = "Descending (newest / largest first)"
     st.session_state["selected_lead_idx"] = 0
     st.session_state["last_table_rows"] = []
     st.session_state["last_qp_lead"] = None
+    st.session_state["last_qp_sort"] = None
     st.session_state.pop("pipeline_table", None)
     st.session_state.pop("lead_detail_dropdown", None)
     st.query_params.pop("lead", None)
+    st.query_params.pop("sort", None)
+    st.query_params.pop("dir", None)
 
 
-def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
+def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_ascending: bool):
     max_render = 500
     subset = df_rows.head(max_render)
 
@@ -147,6 +155,15 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
 
     safe_json = json.dumps(records, ensure_ascii=False).replace("</", "<\\/")
     table_height = min(560, max(160, 44 + len(records) * 38))
+    arrow = "▲" if is_ascending else "▼"
+
+    sub_label = f"Submitted {arrow}" if sort_by == "Submitted date" else "Submitted ⇅"
+    sqft_label = f"Area (sq ft) {arrow}" if sort_by == "Area (sq ft)" else "Area (sq ft) ⇅"
+    sqm_label = f"Area (sq m) {arrow}" if sort_by == "Area (sq m)" else "Area (sq m) ⇅"
+
+    sub_cls = "sortable active-sort" if sort_by == "Submitted date" else "sortable"
+    sqft_cls = "num sortable active-sort" if sort_by == "Area (sq ft)" else "num sortable"
+    sqm_cls = "num sortable active-sort" if sort_by == "Area (sq m)" else "num sortable"
 
     html_template = f"""
 <!DOCTYPE html>
@@ -190,6 +207,19 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
     padding: 9px 10px;
     border-bottom: 1px solid #e2e8f0;
     white-space: nowrap;
+    user-select: none;
+  }}
+  thead th.sortable {{
+    cursor: pointer;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }}
+  thead th.sortable:hover {{
+    background: #eef2ff;
+    color: #1d4ed8;
+  }}
+  thead th.active-sort {{
+    color: #1d4ed8;
+    background: #eff6ff;
   }}
   tbody tr {{
     border-bottom: 1px solid #f1f5f9;
@@ -268,25 +298,25 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
   <div class="table-wrap" id="table-wrap">
     <table>
       <colgroup>
-        <col style="width: 100px;" />
+        <col style="width: 110px;" />
         <col style="width: 160px;" />
         <col style="width: 130px;" />
         <col style="width: 240px;" />
+        <col style="width: 115px;" />
         <col style="width: 105px;" />
-        <col style="width: 95px;" />
         <col style="width: 145px;" />
-        <col style="width: 260px;" />
+        <col style="width: 250px;" />
         <col style="width: 125px;" />
         <col style="width: 68px;" />
       </colgroup>
       <thead>
         <tr>
-          <th>Submitted</th>
+          <th id="th-submitted" class="{sub_cls}" title="Click to sort by Submitted date">{sub_label}</th>
           <th>Council</th>
           <th>Reference</th>
           <th>Address</th>
-          <th class="num">Area (sq ft)</th>
-          <th class="num">Area (sq m)</th>
+          <th id="th-sqft" class="{sqft_cls}" title="Click to sort by Floor area (sq ft)">{sqft_label}</th>
+          <th id="th-sqm" class="{sqm_cls}" title="Click to sort by Floor area (sq m)">{sqm_label}</th>
           <th>Size tier</th>
           <th>Description</th>
           <th>Status</th>
@@ -310,6 +340,8 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
   <script>
     const rows = JSON.parse(document.getElementById("rows-data").textContent);
     const activeIdx = {int(active_idx)};
+    const currentSort = {json.dumps(sort_by)};
+    const currentAsc = {json.dumps(is_ascending)};
     const tbody = document.getElementById("tbody");
     const tooltip = document.getElementById("hover-tooltip");
     const ttRef = document.getElementById("tt-ref");
@@ -337,16 +369,35 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
       tooltip.style.top = y + "px";
     }}
 
-    function selectRowInStreamlit(idx) {{
+    function updateParentParams(paramsObj) {{
       try {{
         const url = new URL(window.parent.location.href);
-        url.searchParams.set("lead", String(idx));
+        Object.entries(paramsObj).forEach(([k, v]) => {{
+          if (v === null || v === undefined) {{
+            url.searchParams.delete(k);
+          }} else {{
+            url.searchParams.set(k, String(v));
+          }}
+        }});
         window.parent.history.pushState({{}}, "", url.toString());
         window.parent.dispatchEvent(new PopStateEvent("popstate"));
       }} catch (err) {{
         console.warn("Could not update parent query params:", err);
       }}
     }}
+
+    function toggleSortColumn(colName) {{
+      const nextAsc = (currentSort === colName) ? !currentAsc : false;
+      updateParentParams({{
+        sort: colName,
+        dir: nextAsc ? "asc" : "desc",
+        lead: "0"
+      }});
+    }}
+
+    document.getElementById("th-submitted").addEventListener("click", () => toggleSortColumn("Submitted date"));
+    document.getElementById("th-sqft").addEventListener("click", () => toggleSortColumn("Area (sq ft)"));
+    document.getElementById("th-sqm").addEventListener("click", () => toggleSortColumn("Area (sq m)"));
 
     rows.forEach((r) => {{
       const tr = document.createElement("tr");
@@ -408,7 +459,7 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int):
       tr.addEventListener("click", () => {{
         document.querySelectorAll("tbody tr.selected").forEach((el) => el.classList.remove("selected"));
         tr.classList.add("selected");
-        selectRowInStreamlit(r.idx);
+        updateParentParams({{ lead: String(r.idx) }});
       }});
 
       tbody.appendChild(tr);
@@ -502,7 +553,8 @@ if df.empty:
 df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
 df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
 df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
-df["_submitted_dt"] = pd.to_datetime(df["submitted_date"], errors="coerce").dt.date
+df["_submitted_ts"] = pd.to_datetime(df["submitted_date"], errors="coerce")
+df["_submitted_dt"] = df["_submitted_ts"].dt.date
 
 councils_total = int(df["council"].dropna().nunique())
 c1, c2, c3 = st.columns(3)
@@ -531,6 +583,12 @@ if "filter_size_bands" not in st.session_state:
     st.session_state["filter_size_bands"] = []
 if "filter_only_with_area" not in st.session_state:
     st.session_state["filter_only_with_area"] = False
+if "sort_by" not in st.session_state:
+    st.session_state["sort_by"] = SORT_OPTIONS[0]
+if "sort_dir" not in st.session_state:
+    st.session_state["sort_dir"] = DIR_OPTIONS[0]
+if "last_qp_sort" not in st.session_state:
+    st.session_state["last_qp_sort"] = None
 
 if (
     "filter_date_from" not in st.session_state
@@ -546,6 +604,19 @@ if (
     st.session_state["filter_date_to"] = default_max_date
     st.session_state["_prev_default_max"] = default_max_date
 
+# Handle column header sort clicks from the HTML table via query params
+qp_sort = st.query_params.get("sort")
+qp_dir = st.query_params.get("dir")
+if qp_sort is not None:
+    sort_sig = f"{qp_sort}|{qp_dir}"
+    if sort_sig != st.session_state["last_qp_sort"]:
+        st.session_state["last_qp_sort"] = sort_sig
+        if qp_sort in SORT_OPTIONS:
+            st.session_state["sort_by"] = qp_sort
+        st.session_state["sort_dir"] = DIR_OPTIONS[1] if qp_dir == "asc" else DIR_OPTIONS[0]
+        st.session_state["selected_lead_idx"] = 0
+        st.session_state.pop("lead_detail_dropdown", None)
+
 hdr_left, hdr_right = st.columns([4, 1])
 with hdr_left:
     st.subheader("Application pipeline")
@@ -556,7 +627,7 @@ with hdr_right:
         on_click=reset_whole_page,
         args=(default_min_date, default_max_date),
         use_container_width=True,
-        help="Clear all search, status, council, floor area, date filters, and reset selected lead.",
+        help="Clear all search, status, council, floor area, date filters, and reset sorting & selected lead.",
     )
 
 f1, f2, f3, f_btn = st.columns([3, 2, 2, 1])
@@ -688,31 +759,66 @@ if max_sqft > 0:
 
 filtered = filtered[(~has_area) | area_match]
 
-display_df = filtered.drop(columns=["_submitted_dt", "tgw_score"], errors="ignore").sort_values(
-    ["submitted_date", "floor_area_sqft"],
-    ascending=[False, False],
-    na_position="last",
-).reset_index(drop=True)
+
+def _on_sort_widget_change():
+    st.query_params.pop("sort", None)
+    st.query_params.pop("dir", None)
+    st.query_params.pop("lead", None)
+    st.session_state["last_qp_sort"] = None
+    st.session_state["last_qp_lead"] = None
+    st.session_state["selected_lead_idx"] = 0
+    st.session_state.pop("lead_detail_dropdown", None)
+
+
+# Sort controls bar (works alongside clickable Submitted / Area sq ft / Area sq m column headers)
+sort_col1, sort_col2, sort_col3 = st.columns([2, 2, 2])
+with sort_col1:
+    sort_by = st.selectbox("Sort table by", SORT_OPTIONS, key="sort_by", on_change=_on_sort_widget_change)
+with sort_col2:
+    sort_dir = st.selectbox("Sort order", DIR_OPTIONS, key="sort_dir", on_change=_on_sort_widget_change)
+with sort_col3:
+    st.write("")
+    st.write("")
+    use_standard_grid = st.checkbox(
+        "Standard grid",
+        value=False,
+        help="Switch to Streamlit's built-in grid without hover tooltips.",
+    )
+
+is_ascending = sort_dir == DIR_OPTIONS[1]
+sort_col_map = {
+    "Submitted date": ["_submitted_ts", "floor_area_sqft"],
+    "Area (sq ft)": ["floor_area_sqft", "_submitted_ts"],
+    "Area (sq m)": ["floor_area_sqm", "_submitted_ts"],
+}
+sort_cols = sort_col_map.get(sort_by, ["_submitted_ts", "floor_area_sqft"])
+sort_asc_list = [is_ascending, False]
+
+display_df = (
+    filtered.sort_values(sort_cols, ascending=sort_asc_list, na_position="last")
+    .drop(columns=["_submitted_dt", "_submitted_ts", "tgw_score"], errors="ignore")
+    .reset_index(drop=True)
+)
 
 known_areas = display_df["floor_area_sqft"].dropna()
 known_areas = known_areas[known_areas > 0]
 
-c_area, _ = st.columns([1, 3])
+c_area, c_info = st.columns([1, 3])
 c_area.metric(
     "Applications with stated area",
     f"{len(known_areas):,} of {len(display_df):,}",
     delta=f"{(len(known_areas) / len(display_df) * 100):.0f}% coverage" if len(display_df) > 0 else None,
     delta_color="off",
 )
-
-cap_col, mode_col = st.columns([4, 1])
-with cap_col:
+with c_info:
+    st.write("")
+    st.write("")
     st.caption(
-        f"Showing {len(display_df):,} of {len(df):,} stored applications. "
-        "Hover over any row for a full description popup; click a row to load it in Lead detail below."
+        f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications · "
+        f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
+        "Click **Submitted**, **Area (sq ft)**, or **Area (sq m)** headers (or use the dropdowns above) to re-sort; "
+        "hover any row for full description; click a row to inspect in **Lead detail** below."
     )
-with mode_col:
-    use_standard_grid = st.checkbox("Standard grid", value=False, help="Switch to Streamlit's built-in grid without hover tooltips.")
 
 if "selected_lead_idx" not in st.session_state:
     st.session_state["selected_lead_idx"] = 0
@@ -747,7 +853,7 @@ if not display_df.empty:
         st.session_state["selected_lead_idx"] = 0
 
     if not use_standard_grid:
-        render_hover_table(display_df, st.session_state["selected_lead_idx"])
+        render_hover_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
     else:
         show_cols = [
             "submitted_date", "council", "reference", "address",
