@@ -520,14 +520,14 @@ with st.sidebar:
                 min_value=0,
                 step=10000,
                 key="filter_min_sqft",
-                help="Applies to applications with stated floor area; applications without stated floor area remain included.",
+                help="Only shows applications with stated floor area at or above this value.",
             )
             max_sqft = st.number_input(
                 "Max floor area (sq ft, 0 = no limit)",
                 min_value=0,
                 step=25000,
                 key="filter_max_sqft",
-                help="Applies to applications with stated floor area; applications without stated floor area remain included.",
+                help="Only shows applications with stated floor area at or below this value (0 = no upper limit).",
             )
             band_order = [
                 "XL (200k+ sq ft)",
@@ -679,19 +679,19 @@ elif date_from > default_min_date or date_to < default_max_date:
 
 has_area = filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)
 
-if only_with_area:
+# Selecting min or max floor area (or checking 'Only show stated sq ft') excludes rows without area data
+if only_with_area or min_sqft > 0 or max_sqft > 0:
     filtered = filtered[has_area]
-    has_area = pd.Series(True, index=filtered.index)
 
-area_match = pd.Series(True, index=filtered.index)
+if min_sqft > 0 and max_sqft > 0 and min_sqft > max_sqft:
+    st.warning("'Min floor area' is greater than 'Max floor area' — adjust values in the sidebar or click Clear floor area filters.")
+
 if selected_bands:
-    area_match &= filtered["size_band"].isin(selected_bands)
+    filtered = filtered[filtered["size_band"].isin(selected_bands)]
 if min_sqft > 0:
-    area_match &= filtered["floor_area_sqft"] >= min_sqft
+    filtered = filtered[filtered["floor_area_sqft"] >= min_sqft]
 if max_sqft > 0:
-    area_match &= filtered["floor_area_sqft"] <= max_sqft
-
-filtered = filtered[(~has_area) | area_match]
+    filtered = filtered[filtered["floor_area_sqft"] <= max_sqft]
 
 councils_total = int(df["council"].dropna().nunique())
 known_areas_all = df["floor_area_sqft"].dropna()
