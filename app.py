@@ -19,6 +19,16 @@ def classify_size_band(sqft) -> str:
     return "Small (<50k sq ft)"
 
 
+def format_applicant_company(row) -> str:
+    applicant = str(row.get("applicant", "") or "").strip()
+    agent = str(row.get("agent", "") or "").strip()
+    if applicant and applicant.lower() not in ("nan", "none", "null"):
+        return applicant
+    if agent and agent.lower() not in ("nan", "none", "null"):
+        return f"{agent} (Agent)"
+    return "Not stated"
+
+
 st.title("UK Planning Intelligence")
 st.caption("Planning application monitoring for warehouse, logistics and industrial development")
 
@@ -70,13 +80,14 @@ if df.empty:
 df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
 df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
 df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
+df["applicant_company"] = df.apply(format_applicant_company, axis=1)
 
 st.subheader("Application pipeline")
 
 # Row 1: Text, Score, Status, Council
 f1, f2, f3, f4 = st.columns(4)
 with f1:
-    query = st.text_input("Search", placeholder="Warehouse, applicant, location...")
+    query = st.text_input("Search", placeholder="Warehouse, company, applicant, location...")
 with f2:
     min_score = st.slider("Minimum TGW score", 0, 100, 0)
 with f3:
@@ -170,9 +181,9 @@ st.caption(
     "Click any row (or use the checkbox on the left of a row) to inspect it in Lead detail below."
 )
 show_cols = [
-    "tgw_score", "submitted_date", "council", "reference", "address",
+    "tgw_score", "submitted_date", "council", "reference", "applicant_company", "address",
     "floor_area_sqft", "floor_area_sqm", "size_band",
-    "description", "applicant", "status", "source_url",
+    "description", "status", "source_url",
 ]
 show_cols = [c for c in show_cols if c in display_df.columns]
 
@@ -186,6 +197,7 @@ table_event = st.dataframe(
     column_config={
         "source_url": st.column_config.LinkColumn("Application link", display_text="Open application"),
         "tgw_score": st.column_config.ProgressColumn("TGW score", min_value=0, max_value=100, format="%d"),
+        "applicant_company": st.column_config.TextColumn("Applicant / Company", width="medium"),
         "floor_area_sqft": st.column_config.NumberColumn("Floor area (sq ft)", format="%,.0f"),
         "floor_area_sqm": st.column_config.NumberColumn("Floor area (sq m)", format="%,.0f"),
         "size_band": st.column_config.TextColumn("Size tier"),
@@ -213,10 +225,10 @@ if not display_df.empty:
 
     choices = display_df.apply(
         lambda r: (
-            f"{r.get('reference', '')} | {r.get('address', '')} | "
+            f"{r.get('reference', '')} | {r.get('applicant_company', 'Not stated')} | {r.get('address', '')} | "
             f"{int(r['floor_area_sqft']):,} sq ft | score {r.get('tgw_score', 0)}"
             if pd.notna(r.get("floor_area_sqft")) and r.get("floor_area_sqft", 0) > 0
-            else f"{r.get('reference', '')} | {r.get('address', '')} | area n/a | score {r.get('tgw_score', 0)}"
+            else f"{r.get('reference', '')} | {r.get('applicant_company', 'Not stated')} | {r.get('address', '')} | area n/a | score {r.get('tgw_score', 0)}"
         ),
         axis=1,
     ).tolist()
@@ -239,7 +251,9 @@ if not display_df.empty:
     with left:
         st.markdown(f"**{row.get('description', '')}**")
         st.write("Council:", row.get("council", ""))
-        st.write("Applicant:", row.get("applicant", ""))
+        st.write("Applicant / Company:", row.get("applicant_company", ""))
+        if str(row.get("agent", "") or "").strip() and str(row.get("applicant", "") or "").strip():
+            st.write("Planning Agent:", row.get("agent", ""))
         st.write("Submitted:", row.get("submitted_date", ""))
         st.write("Status:", row.get("status", ""))
         st.write("Matched keywords:", row.get("matched_keywords", ""))
