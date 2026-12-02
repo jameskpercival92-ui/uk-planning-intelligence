@@ -18,6 +18,44 @@ DEFAULT_GITHUB_BRANCH = "main"
 SORT_OPTIONS = ["Submitted date", "Area (sq ft)", "Area (sq m)"]
 DIR_OPTIONS = ["Descending (newest / largest first)", "Ascending (oldest / smallest first)"]
 
+# Compact styling for sidebar filter boxes
+st.markdown(
+    """
+    <style>
+      [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+        gap: 0.45rem;
+      }
+      [data-testid="stSidebar"] label p {
+        font-size: 0.8rem !important;
+        margin-bottom: 0.1rem !important;
+      }
+      [data-testid="stSidebar"] input {
+        font-size: 0.82rem !important;
+        padding-top: 0.25rem !important;
+        padding-bottom: 0.25rem !important;
+        min-height: 1.9rem !important;
+      }
+      [data-testid="stSidebar"] [data-baseweb="select"] > div {
+        font-size: 0.82rem !important;
+        min-height: 1.9rem !important;
+        padding-top: 0.1rem !important;
+        padding-bottom: 0.1rem !important;
+      }
+      [data-testid="stSidebar"] [data-baseweb="tag"] {
+        font-size: 0.75rem !important;
+        height: 1.35rem !important;
+      }
+      [data-testid="stSidebar"] button {
+        font-size: 0.8rem !important;
+        padding-top: 0.25rem !important;
+        padding-bottom: 0.25rem !important;
+        min-height: 1.9rem !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 def get_github_token() -> str:
     try:
@@ -382,102 +420,26 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
         st.caption(f"Showing top {max_render:,} rows in interactive table. Narrow your filters or switch to Standard grid to browse all {len(df_rows):,}.")
 
 
-st.title("UK Planning Intelligence")
-st.caption("Planning application monitoring for warehouse, logistics and industrial development")
-
-has_gh_token = bool(get_github_token())
-
-with st.sidebar:
-    st.header("Data & Refresh")
-    st.caption("Daily collection runs automatically at 06:00 UTC via GitHub Actions (covering all ~417 UK authorities) and saves to `data/planning_applications.csv`.")
-    if st.button("Reload latest CSV", use_container_width=True):
-        st.rerun()
-
-    if has_gh_token:
-        if st.button("Push current CSV to GitHub", use_container_width=True):
-            with st.spinner("Uploading CSV to GitHub..."):
-                ok, msg = push_csv_to_github()
-                if ok:
-                    st.success(msg)
-                else:
-                    st.error(msg)
-    else:
-        st.info("Tip: Add `GITHUB_TOKEN` in Streamlit Secrets to save manual scrapes permanently to GitHub.")
-
-    st.divider()
-    with st.expander("Run ad-hoc collection", expanded=False):
-        if has_gh_token:
-            st.caption("GitHub sync is **enabled** — collected records will automatically commit to GitHub when finished.")
-        else:
-            st.caption("GitHub sync is **not configured** — results stay in this session until `GITHUB_TOKEN` is added to Secrets.")
-
-        if "sidebar_councils_text" not in st.session_state:
-            st.session_state["sidebar_councils_text"] = "\n".join(DEFAULT_AUTHORITIES)
-
-        if st.button("Fetch all ~417 live PlanIt authorities", use_container_width=True):
-            with st.spinner("Loading full UK authority directory from PlanIt..."):
-                live_list = get_all_uk_authorities()
-                st.session_state["sidebar_councils_text"] = "\n".join(live_list)
-                st.success(f"Loaded {len(live_list)} UK planning authorities.")
-
-        source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
-        days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
-        councils_text = st.text_area("Planning authorities (one per line)", height=200, key="sidebar_councils_text")
-        councils = [x.strip() for x in councils_text.splitlines() if x.strip()]
-        st.caption(f"{len(councils):,} planning authorities selected.")
-        if st.button("Run collection now", type="primary", use_container_width=True):
-            if not source:
-                st.error("Select at least one source.")
-            else:
-                with st.spinner(f"Collecting from {len(councils):,} authorities. Multi-year or UK-wide pulls may take several minutes..."):
-                    try:
-                        result = sync_sources(source, councils, days)
-                        st.success(f"Collection complete. Retrieved {result['fetched']:,} records across {result['authorities_queried']:,} authorities; saved {result['saved']:,}.")
-                        if result["errors"]:
-                            st.warning(f"{len(result['errors'])} authority/source requests returned errors.")
-                        if has_gh_token:
-                            with st.spinner("Saving updated CSV permanently to GitHub..."):
-                                ok, msg = push_csv_to_github()
-                                if ok:
-                                    st.success(msg)
-                                else:
-                                    st.error(msg)
-                    except Exception as e:
-                        st.error(f"Collection failed: {e}")
-
+# Load data first so sidebar filters can populate options and date bounds
 stats = get_stats()
 df = get_applications()
 
-if df.empty:
-    c1, c2 = st.columns(2)
-    c1.metric("Applications stored", "0")
-    c2.metric("Last collected", stats["last_sync"] or "Not yet")
-    st.divider()
-    st.info(
-        "No applications stored yet. Trigger the **Daily UK Planning Scrape** workflow in your GitHub repository's "
-        "**Actions** tab, or open **Run ad-hoc collection** in the sidebar to test immediately."
-    )
-    st.stop()
-
-df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
-df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
-df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
-df["_submitted_ts"] = pd.to_datetime(df["submitted_date"], errors="coerce")
-df["_submitted_dt"] = df["_submitted_ts"].dt.date
-
-councils_total = int(df["council"].dropna().nunique())
-c1, c2, c3 = st.columns(3)
-c1.metric("Applications stored", f"{len(df):,}")
-c2.metric("Planning authorities", f"{councils_total:,}")
-c3.metric("Last collected", stats["last_sync"] or "Not yet")
-
-st.divider()
-
-valid_dates = df["_submitted_dt"].dropna()
 today = date.today()
-default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
-default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
+if not df.empty:
+    df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
+    df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
+    df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
+    df["_submitted_ts"] = pd.to_datetime(df["submitted_date"], errors="coerce")
+    df["_submitted_dt"] = df["_submitted_ts"].dt.date
 
+    valid_dates = df["_submitted_dt"].dropna()
+    default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
+    default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
+else:
+    default_min_date = today
+    default_max_date = today
+
+# Initialize filter & sort session state defaults cleanly
 if "filter_query" not in st.session_state:
     st.session_state["filter_query"] = ""
 if "filter_statuses" not in st.session_state:
@@ -513,6 +475,176 @@ if (
     st.session_state["filter_date_to"] = default_max_date
     st.session_state["_prev_default_max"] = default_max_date
 
+has_gh_token = bool(get_github_token())
+
+with st.sidebar:
+    st.header("Data & Refresh")
+    st.caption("Daily collection runs at 06:00 UTC via GitHub Actions and saves to `data/planning_applications.csv`.")
+    if st.button("Reload latest CSV", use_container_width=True):
+        st.rerun()
+
+    if has_gh_token:
+        if st.button("Push current CSV to GitHub", use_container_width=True):
+            with st.spinner("Uploading CSV to GitHub..."):
+                ok, msg = push_csv_to_github()
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+    else:
+        st.info("Tip: Add `GITHUB_TOKEN` in Streamlit Secrets to save manual scrapes permanently to GitHub.")
+
+    # Collapsible vertical Filters section inside Data & Refresh sidebar
+    if not df.empty:
+        st.divider()
+        with st.expander("Filters", expanded=True):
+            query = st.text_input("Search", placeholder="Warehouse, location, ref...", key="filter_query")
+
+            status_values = sorted([x for x in df["status"].dropna().unique() if str(x).strip()])
+            statuses = st.multiselect("Status", status_values, key="filter_statuses")
+
+            councils_available = sorted([x for x in df["council"].dropna().unique() if str(x).strip()])
+            council_filter = st.multiselect("Council", councils_available, key="filter_councils")
+
+            st.button(
+                "Clear search / status / council",
+                key="btn_clear_core",
+                on_click=clear_core_filters,
+                use_container_width=True,
+            )
+
+            st.divider()
+
+            min_sqft = st.number_input(
+                "Min floor area (sq ft)",
+                min_value=0,
+                step=10000,
+                key="filter_min_sqft",
+                help="Applies to applications with stated floor area; applications without stated floor area remain included.",
+            )
+            max_sqft = st.number_input(
+                "Max floor area (sq ft, 0 = no limit)",
+                min_value=0,
+                step=25000,
+                key="filter_max_sqft",
+                help="Applies to applications with stated floor area; applications without stated floor area remain included.",
+            )
+            band_order = [
+                "XL (200k+ sq ft)",
+                "Large (100k–199k sq ft)",
+                "Mid (50k–99k sq ft)",
+                "Small (<50k sq ft)",
+                "Not stated",
+            ]
+            selected_bands = st.multiselect("Size tier", band_order, key="filter_size_bands")
+            only_with_area = st.checkbox("Only show stated sq ft", key="filter_only_with_area")
+
+            st.button(
+                "Clear floor area filters",
+                key="btn_clear_area",
+                on_click=clear_area_filters,
+                use_container_width=True,
+            )
+
+            st.divider()
+
+            date_from = st.date_input(
+                "Submitted from",
+                min_value=date(2000, 1, 1),
+                max_value=default_max_date,
+                key="filter_date_from",
+            )
+            date_to = st.date_input(
+                "Submitted to",
+                min_value=date(2000, 1, 1),
+                max_value=default_max_date,
+                key="filter_date_to",
+            )
+            st.caption(f"Span: {default_min_date.isoformat()} to {default_max_date.isoformat()}")
+
+            st.button(
+                "Clear date filters",
+                key="btn_clear_dates",
+                on_click=clear_date_filters,
+                args=(default_min_date, default_max_date),
+                use_container_width=True,
+            )
+
+            st.divider()
+
+            st.button(
+                "🔄 Reset all filters & page",
+                key="btn_reset_sidebar_page",
+                on_click=reset_whole_page,
+                args=(default_min_date, default_max_date),
+                use_container_width=True,
+            )
+    else:
+        query = ""
+        statuses = []
+        council_filter = []
+        min_sqft = 0
+        max_sqft = 0
+        selected_bands = []
+        only_with_area = False
+        date_from = default_min_date
+        date_to = default_max_date
+
+    st.divider()
+    with st.expander("Run ad-hoc collection", expanded=False):
+        if has_gh_token:
+            st.caption("GitHub sync is **enabled** — collected records will automatically commit to GitHub when finished.")
+        else:
+            st.caption("GitHub sync is **not configured** — results stay in this session until `GITHUB_TOKEN` is added to Secrets.")
+
+        if "sidebar_councils_text" not in st.session_state:
+            st.session_state["sidebar_councils_text"] = "\n".join(DEFAULT_AUTHORITIES)
+
+        if st.button("Fetch all ~417 live PlanIt authorities", use_container_width=True):
+            with st.spinner("Loading full UK authority directory from PlanIt..."):
+                live_list = get_all_uk_authorities()
+                st.session_state["sidebar_councils_text"] = "\n".join(live_list)
+                st.success(f"Loaded {len(live_list)} UK planning authorities.")
+
+        source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
+        days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
+        councils_text = st.text_area("Planning authorities (one per line)", height=180, key="sidebar_councils_text")
+        councils = [x.strip() for x in councils_text.splitlines() if x.strip()]
+        st.caption(f"{len(councils):,} planning authorities selected.")
+        if st.button("Run collection now", type="primary", use_container_width=True):
+            if not source:
+                st.error("Select at least one source.")
+            else:
+                with st.spinner(f"Collecting from {len(councils):,} authorities. Multi-year or UK-wide pulls may take several minutes..."):
+                    try:
+                        result = sync_sources(source, councils, days)
+                        st.success(f"Collection complete. Retrieved {result['fetched']:,} records across {result['authorities_queried']:,} authorities; saved {result['saved']:,}.")
+                        if result["errors"]:
+                            st.warning(f"{len(result['errors'])} authority/source requests returned errors.")
+                        if has_gh_token:
+                            with st.spinner("Saving updated CSV permanently to GitHub..."):
+                                ok, msg = push_csv_to_github()
+                                if ok:
+                                    st.success(msg)
+                                else:
+                                    st.error(msg)
+                    except Exception as e:
+                        st.error(f"Collection failed: {e}")
+
+st.title("UK Planning Intelligence")
+st.caption("Planning application monitoring for warehouse, logistics and industrial development")
+
+if df.empty:
+    c1, c2 = st.columns(2)
+    c1.metric("Applications stored", "0")
+    c2.metric("Last collected", stats["last_sync"] or "Not yet")
+    st.divider()
+    st.info(
+        "No applications stored yet. Trigger the **Daily UK Planning Scrape** workflow in your GitHub repository's "
+        "**Actions** tab, or open **Run ad-hoc collection** in the sidebar to test immediately."
+    )
+    st.stop()
+
 # Handle column header sort clicks from the HTML table via query params
 qp_sort = st.query_params.get("sort")
 qp_dir = st.query_params.get("dir")
@@ -526,114 +658,7 @@ if qp_sort is not None:
         st.session_state["selected_lead_idx"] = 0
         st.session_state.pop("lead_detail_dropdown", None)
 
-hdr_left, hdr_right = st.columns([4, 1])
-with hdr_left:
-    st.subheader("Application pipeline")
-with hdr_right:
-    st.button(
-        "🔄 Reset page to default",
-        key="btn_reset_whole_page",
-        on_click=reset_whole_page,
-        args=(default_min_date, default_max_date),
-        use_container_width=True,
-        help="Clear all search, status, council, floor area, date filters, and reset sorting & selected lead.",
-    )
-
-f1, f2, f3, f_btn = st.columns([3, 2, 2, 1])
-with f1:
-    query = st.text_input("Search", placeholder="Warehouse, location, ref...", key="filter_query")
-with f2:
-    status_values = sorted([x for x in df["status"].dropna().unique() if str(x).strip()])
-    statuses = st.multiselect("Status", status_values, key="filter_statuses")
-with f3:
-    councils_available = sorted([x for x in df["council"].dropna().unique() if str(x).strip()])
-    council_filter = st.multiselect("Council", councils_available, key="filter_councils")
-with f_btn:
-    st.write("")
-    st.write("")
-    st.button(
-        "Clear filters",
-        key="btn_clear_core",
-        on_click=clear_core_filters,
-        use_container_width=True,
-        help="Clear Search, Status, and Council filters.",
-    )
-
-s1, s2, s3, s4, s_btn = st.columns([2, 2, 2, 2, 1])
-with s1:
-    min_sqft = st.number_input(
-        "Min floor area (sq ft)",
-        min_value=0,
-        step=10000,
-        key="filter_min_sqft",
-        help="Applies to applications with stated floor area; applications without stated floor area remain included.",
-    )
-with s2:
-    max_sqft = st.number_input(
-        "Max floor area (sq ft, 0 = no limit)",
-        min_value=0,
-        step=25000,
-        key="filter_max_sqft",
-        help="Applies to applications with stated floor area; applications without stated floor area remain included.",
-    )
-with s3:
-    band_order = [
-        "XL (200k+ sq ft)",
-        "Large (100k–199k sq ft)",
-        "Mid (50k–99k sq ft)",
-        "Small (<50k sq ft)",
-        "Not stated",
-    ]
-    selected_bands = st.multiselect("Size tier", band_order, key="filter_size_bands")
-with s4:
-    st.write("")
-    st.write("")
-    only_with_area = st.checkbox("Only show applications with stated sq ft", key="filter_only_with_area")
-with s_btn:
-    st.write("")
-    st.write("")
-    st.button(
-        "Clear area",
-        key="btn_clear_area",
-        on_click=clear_area_filters,
-        use_container_width=True,
-        help="Reset Min/Max floor area, Size tier, and Stated sq ft checkbox.",
-    )
-
-d1, d2, d3, d_btn = st.columns([2, 2, 4, 1])
-with d1:
-    date_from = st.date_input(
-        "Submitted from",
-        min_value=date(2000, 1, 1),
-        max_value=default_max_date,
-        key="filter_date_from",
-    )
-with d2:
-    date_to = st.date_input(
-        "Submitted to",
-        min_value=date(2000, 1, 1),
-        max_value=default_max_date,
-        key="filter_date_to",
-    )
-with d3:
-    st.write("")
-    st.write("")
-    st.caption(
-        f"Stored date span: **{default_min_date.isoformat()}** to **{default_max_date.isoformat()}**. "
-        "Adjust dates to narrow the window."
-    )
-with d_btn:
-    st.write("")
-    st.write("")
-    st.button(
-        "Clear dates",
-        key="btn_clear_dates",
-        on_click=clear_date_filters,
-        args=(default_min_date, default_max_date),
-        use_container_width=True,
-        help="Reset Submitted from and Submitted to back to full stored date span.",
-    )
-
+# Apply sidebar filters
 filtered = df.copy()
 if query:
     mask = filtered.fillna("").astype(str).apply(lambda col: col.str.contains(query, case=False, regex=False)).any(axis=1)
@@ -644,7 +669,7 @@ if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
 
 if date_from > date_to:
-    st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates or click Clear dates.")
+    st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates in the sidebar or click Clear date filters.")
 elif date_from > default_min_date or date_to < default_max_date:
     filtered = filtered[
         filtered["_submitted_dt"].notna()
@@ -668,6 +693,36 @@ if max_sqft > 0:
 
 filtered = filtered[(~has_area) | area_match]
 
+councils_total = int(df["council"].dropna().nunique())
+known_areas_all = df["floor_area_sqft"].dropna()
+known_areas_all = known_areas_all[known_areas_all > 0]
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Applications stored", f"{len(df):,}")
+c2.metric(
+    "Stated floor area",
+    f"{len(known_areas_all):,} of {len(df):,}",
+    delta=f"{(len(known_areas_all) / len(df) * 100):.0f}% coverage" if len(df) > 0 else None,
+    delta_color="off",
+)
+c3.metric("Planning authorities", f"{councils_total:,}")
+c4.metric("Last collected", stats["last_sync"] or "Not yet")
+
+st.divider()
+
+hdr_left, hdr_right = st.columns([4, 1])
+with hdr_left:
+    st.subheader("Application pipeline")
+with hdr_right:
+    st.button(
+        "🔄 Reset page to default",
+        key="btn_reset_whole_page",
+        on_click=reset_whole_page,
+        args=(default_min_date, default_max_date),
+        use_container_width=True,
+        help="Clear all sidebar filters and reset sorting & selected lead.",
+    )
+
 
 def _on_sort_widget_change():
     st.query_params.pop("sort", None)
@@ -679,7 +734,6 @@ def _on_sort_widget_change():
     st.session_state.pop("lead_detail_dropdown", None)
 
 
-# Sort controls bar (works alongside clickable Submitted / Area sq ft / Area sq m column headers)
 sort_col1, sort_col2, sort_col3 = st.columns([2, 2, 2])
 with sort_col1:
     sort_by = st.selectbox("Sort table by", SORT_OPTIONS, key="sort_by", on_change=_on_sort_widget_change)
@@ -709,25 +763,14 @@ display_df = (
     .reset_index(drop=True)
 )
 
-known_areas = display_df["floor_area_sqft"].dropna()
-known_areas = known_areas[known_areas > 0]
+known_areas_filtered = display_df["floor_area_sqft"].dropna()
+known_areas_filtered = known_areas_filtered[known_areas_filtered > 0]
 
-c_area, c_info = st.columns([1, 3])
-c_area.metric(
-    "Applications with stated area",
-    f"{len(known_areas):,} of {len(display_df):,}",
-    delta=f"{(len(known_areas) / len(display_df) * 100):.0f}% coverage" if len(display_df) > 0 else None,
-    delta_color="off",
+st.caption(
+    f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications ({len(known_areas_filtered):,} with stated area) · "
+    f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
+    "Use **Filters** in the left sidebar to refine results; click a row to inspect in **Lead detail** below."
 )
-with c_info:
-    st.write("")
-    st.write("")
-    st.caption(
-        f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications · "
-        f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
-        "Click **Submitted**, **Area (sq ft)**, or **Area (sq m)** headers (or use the dropdowns above) to re-sort; "
-        "click a row to inspect in **Lead detail** below."
-    )
 
 if "selected_lead_idx" not in st.session_state:
     st.session_state["selected_lead_idx"] = 0
