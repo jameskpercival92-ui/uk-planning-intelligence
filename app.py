@@ -128,7 +128,7 @@ def reset_whole_page(min_dt: date, max_dt: date):
     st.query_params.pop("dir", None)
 
 
-def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_ascending: bool):
+def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_ascending: bool):
     max_render = 500
     subset = df_rows.head(max_render)
 
@@ -252,46 +252,6 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_
   a.ext-link:hover {{
     text-decoration: underline;
   }}
-
-  /* Floating hover box near mouse */
-  #hover-tooltip {{
-    position: fixed;
-    display: none;
-    pointer-events: none;
-    z-index: 99999;
-    width: 440px;
-    max-width: calc(100vw - 24px);
-    background: #ffffff;
-    color: #111827;
-    border: 1px solid #cbd5e1;
-    border-left: 4px solid #2563eb;
-    border-radius: 8px;
-    padding: 11px 14px;
-    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
-    line-height: 1.45;
-  }}
-  #tt-meta {{
-    font-size: 11.5px;
-    font-weight: 600;
-    color: #475569;
-    margin-bottom: 5px;
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-  }}
-  #tt-address {{
-    font-size: 12px;
-    color: #64748b;
-    margin-bottom: 6px;
-  }}
-  #tt-desc {{
-    font-size: 13px;
-    color: #0f172a;
-    white-space: normal;
-    word-wrap: break-word;
-    max-height: 220px;
-    overflow: hidden;
-  }}
 </style>
 </head>
 <body>
@@ -327,15 +287,6 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_
     </table>
   </div>
 
-  <div id="hover-tooltip">
-    <div id="tt-meta">
-      <span id="tt-ref"></span>
-      <span id="tt-badge"></span>
-    </div>
-    <div id="tt-address"></div>
-    <div id="tt-desc"></div>
-  </div>
-
   <script id="rows-data" type="application/json">{safe_json}</script>
   <script>
     const rows = JSON.parse(document.getElementById("rows-data").textContent);
@@ -343,31 +294,6 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_
     const currentSort = {json.dumps(sort_by)};
     const currentAsc = {json.dumps(is_ascending)};
     const tbody = document.getElementById("tbody");
-    const tooltip = document.getElementById("hover-tooltip");
-    const ttRef = document.getElementById("tt-ref");
-    const ttBadge = document.getElementById("tt-badge");
-    const ttAddress = document.getElementById("tt-address");
-    const ttDesc = document.getElementById("tt-desc");
-
-    function positionTooltip(e) {{
-      const offset = 16;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const rect = tooltip.getBoundingClientRect();
-
-      let x = e.clientX + offset;
-      let y = e.clientY + offset;
-
-      if (x + rect.width > vw - 10) {{
-        x = Math.max(8, e.clientX - rect.width - offset);
-      }}
-      if (y + rect.height > vh - 10) {{
-        y = Math.max(8, e.clientY - rect.height - offset);
-      }}
-
-      tooltip.style.left = x + "px";
-      tooltip.style.top = y + "px";
-    }}
 
     function updateParentParams(paramsObj) {{
       try {{
@@ -439,23 +365,6 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_
       }}
       tr.appendChild(tdLink);
 
-      tr.addEventListener("mouseenter", (e) => {{
-        ttRef.textContent = (r.reference ? r.reference + " · " : "") + r.council;
-        ttBadge.textContent = r.sqft !== "—" ? r.sqft + " sq ft" : r.submitted;
-        ttAddress.textContent = r.address;
-        ttDesc.textContent = r.description;
-        tooltip.style.display = "block";
-        positionTooltip(e);
-      }});
-
-      tr.addEventListener("mousemove", (e) => {{
-        positionTooltip(e);
-      }});
-
-      tr.addEventListener("mouseleave", () => {{
-        tooltip.style.display = "none";
-      }});
-
       tr.addEventListener("click", () => {{
         document.querySelectorAll("tbody tr.selected").forEach((el) => el.classList.remove("selected"));
         tr.classList.add("selected");
@@ -470,7 +379,7 @@ def render_hover_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_
 """
     components.html(html_template, height=table_height + 6, scrolling=False)
     if len(df_rows) > max_render:
-        st.caption(f"Showing top {max_render:,} rows in hover table. Narrow your filters or switch to Standard grid to browse all {len(df_rows):,}.")
+        st.caption(f"Showing top {max_render:,} rows in interactive table. Narrow your filters or switch to Standard grid to browse all {len(df_rows):,}.")
 
 
 st.title("UK Planning Intelligence")
@@ -782,7 +691,7 @@ with sort_col3:
     use_standard_grid = st.checkbox(
         "Standard grid",
         value=False,
-        help="Switch to Streamlit's built-in grid without hover tooltips.",
+        help="Switch to Streamlit's built-in grid view.",
     )
 
 is_ascending = sort_dir == DIR_OPTIONS[1]
@@ -817,7 +726,7 @@ with c_info:
         f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications · "
         f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
         "Click **Submitted**, **Area (sq ft)**, or **Area (sq m)** headers (or use the dropdowns above) to re-sort; "
-        "hover any row for full description; click a row to inspect in **Lead detail** below."
+        "click a row to inspect in **Lead detail** below."
     )
 
 if "selected_lead_idx" not in st.session_state:
@@ -853,7 +762,7 @@ if not display_df.empty:
         st.session_state["selected_lead_idx"] = 0
 
     if not use_standard_grid:
-        render_hover_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
+        render_pipeline_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
     else:
         show_cols = [
             "submitted_date", "council", "reference", "address",
