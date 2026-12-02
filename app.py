@@ -137,8 +137,15 @@ if min_sqft > 0:
 if max_sqft > 0:
     filtered = filtered[filtered["floor_area_sqft"] <= max_sqft]
 
+# Sort once so table row positions match Lead Detail indices exactly
+display_df = filtered.sort_values(
+    ["tgw_score", "floor_area_sqft", "submitted_date"],
+    ascending=[False, False, False],
+    na_position="last",
+).reset_index(drop=True)
+
 # Overall SQFT Summary Strip for filtered view
-known_areas = filtered["floor_area_sqft"].dropna()
+known_areas = display_df["floor_area_sqft"].dropna()
 known_areas = known_areas[known_areas > 0]
 
 total_sqft = known_areas.sum() if not known_areas.empty else 0
@@ -166,14 +173,14 @@ m3.metric(
 )
 m4.metric(
     "Applications with stated area",
-    f"{len(known_areas):,} of {len(filtered):,}",
-    delta=f"{(len(known_areas) / len(filtered) * 100):.0f}% coverage" if len(filtered) > 0 else None,
+    f"{len(known_areas):,} of {len(display_df):,}",
+    delta=f"{(len(known_areas) / len(display_df) * 100):.0f}% coverage" if len(display_df) > 0 else None,
     delta_color="off",
 )
 
 with st.expander("View floor area breakdown by size tier", expanded=False):
     tier_summary = (
-        filtered.groupby("size_band", dropna=False)
+        display_df.groupby("size_band", dropna=False)
         .agg(
             applications=("reference", "count"),
             total_sqft=("floor_area_sqft", lambda s: s.dropna().sum()),
@@ -197,24 +204,23 @@ with st.expander("View floor area breakdown by size tier", expanded=False):
     )
 
 st.caption(
-    f"Showing {len(filtered):,} of {len(df):,} stored applications. "
-    "Scores are indicative screening signals, not qualified sales opportunities."
+    f"Showing {len(display_df):,} of {len(df):,} stored applications. "
+    "Click any row (or use the checkbox on the left of a row) to inspect it in Lead detail below."
 )
 show_cols = [
     "tgw_score", "submitted_date", "council", "reference", "address",
     "floor_area_sqft", "floor_area_sqm", "size_band",
     "description", "applicant", "status", "source_url",
 ]
-show_cols = [c for c in show_cols if c in filtered.columns]
+show_cols = [c for c in show_cols if c in display_df.columns]
 
-st.dataframe(
-    filtered[show_cols].sort_values(
-        ["tgw_score", "floor_area_sqft", "submitted_date"],
-        ascending=[False, False, False],
-        na_position="last",
-    ),
+table_event = st.dataframe(
+    display_df[show_cols],
     use_container_width=True,
     hide_index=True,
+    on_select="rerun",
+    selection_mode="single-row",
+    key="pipeline_table",
     column_config={
         "source_url": st.column_config.LinkColumn("Application link", display_text="Open application"),
         "tgw_score": st.column_config.ProgressColumn("TGW score", min_value=0, max_value=100, format="%d"),
@@ -224,12 +230,26 @@ st.dataframe(
     },
 )
 
-csv = filtered.to_csv(index=False).encode("utf-8")
+csv = display_df.to_csv(index=False).encode("utf-8")
 st.download_button("Download filtered applications (CSV)", csv, "uk_planning_applications.csv", "text/csv")
 
 st.subheader("Lead detail")
-if not filtered.empty:
-    choices = filtered.apply(
+if not display_df.empty:
+    if "selected_lead_idx" not in st.session_state:
+        st.session_state["selected_lead_idx"] = 0
+    if "last_table_rows" not in st.session_state:
+        st.session_state["last_table_rows"] = []
+
+    current_table_rows = list(table_event.selection.rows) if table_event and table_event.selection else []
+    if current_table_rows != st.session_state["last_table_rows"]:
+        st.session_state["last_table_rows"] = current_table_rows
+        if current_table_rows:
+            st.session_state["selected_lead_idx"] = current_table_rows[0]
+
+    if st.session_state["selected_lead_idx"] >= len(display_df):
+        st.session_state["selected_lead_idx"] = 0
+
+    choices = display_df.apply(
         lambda r: (
             f"{r.get('reference', '')} | {r.get('address', '')} | "
             f"{int(r['floor_area_sqft']):,} sq ft | score {r.get('tgw_score', 0)}"
@@ -238,8 +258,21 @@ if not filtered.empty:
         ),
         axis=1,
     ).tolist()
-    selected = st.selectbox("Select an application", choices)
-    row = filtered.iloc[choices.index(selected)]
+
+    def _on_dropdown_change():
+        chosen = st.session_state.get("lead_detail_dropdown")
+        if chosen in choices:
+            st.session_state["selected_lead_idx"] = choices.index(chosen)
+
+    selected = st.selectbox(
+        "Select an application (or click a row in the table above)",
+        choices,
+        index=st.session_state["selected_lead_idx"],
+        key="lead_detail_dropdown",
+        on_change=_on_dropdown_change,
+    )
+    row = display_df.iloc[choices.index(selected)]
+
     left, right = st.columns(2)
     with left:
         st.markdown(f"**{row.get('description', '')}**")
