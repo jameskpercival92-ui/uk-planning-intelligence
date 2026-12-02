@@ -94,7 +94,7 @@ with s1:
         min_value=0,
         value=0,
         step=10000,
-        help="Filter applications with extracted floor area at or above this size.",
+        help="Applies to applications with stated floor area; applications without stated floor area remain included.",
     )
 with s2:
     max_sqft = st.number_input(
@@ -102,7 +102,7 @@ with s2:
         min_value=0,
         value=0,
         step=25000,
-        help="Set above 0 to cap maximum floor area.",
+        help="Applies to applications with stated floor area; applications without stated floor area remain included.",
     )
 with s3:
     band_order = [
@@ -128,14 +128,23 @@ if statuses:
     filtered = filtered[filtered["status"].isin(statuses)]
 if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
+
+has_area = filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)
+
+if only_with_area:
+    filtered = filtered[has_area]
+    has_area = pd.Series(True, index=filtered.index)
+
+# Always keep applications without a stated floor area unless 'Only show applications with stated sq ft' is checked
+area_match = pd.Series(True, index=filtered.index)
 if selected_bands:
-    filtered = filtered[filtered["size_band"].isin(selected_bands)]
-if only_with_area or min_sqft > 0 or max_sqft > 0:
-    filtered = filtered[filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)]
+    area_match &= filtered["size_band"].isin(selected_bands)
 if min_sqft > 0:
-    filtered = filtered[filtered["floor_area_sqft"] >= min_sqft]
+    area_match &= filtered["floor_area_sqft"] >= min_sqft
 if max_sqft > 0:
-    filtered = filtered[filtered["floor_area_sqft"] <= max_sqft]
+    area_match &= filtered["floor_area_sqft"] <= max_sqft
+
+filtered = filtered[(~has_area) | area_match]
 
 # Sort once so table row positions match Lead Detail indices exactly
 display_df = filtered.sort_values(
@@ -155,31 +164,6 @@ c_area.metric(
     delta=f"{(len(known_areas) / len(display_df) * 100):.0f}% coverage" if len(display_df) > 0 else None,
     delta_color="off",
 )
-
-with st.expander("View floor area breakdown by size tier", expanded=False):
-    tier_summary = (
-        display_df.groupby("size_band", dropna=False)
-        .agg(
-            applications=("reference", "count"),
-            total_sqft=("floor_area_sqft", lambda s: s.dropna().sum()),
-            avg_sqft=("floor_area_sqft", lambda s: s.dropna().mean() if s.dropna().any() else 0),
-        )
-        .reindex(band_order)
-        .fillna(0)
-        .reset_index()
-    )
-    tier_summary["applications"] = tier_summary["applications"].astype(int)
-    st.dataframe(
-        tier_summary,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "size_band": st.column_config.TextColumn("Size tier"),
-            "applications": st.column_config.NumberColumn("Applications", format="%d"),
-            "total_sqft": st.column_config.NumberColumn("Combined floor area (sq ft)", format="%,.0f"),
-            "avg_sqft": st.column_config.NumberColumn("Average size (sq ft)", format="%,.0f"),
-        },
-    )
 
 st.caption(
     f"Showing {len(display_df):,} of {len(df):,} stored applications. "
