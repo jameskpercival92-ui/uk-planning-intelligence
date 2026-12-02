@@ -1,3 +1,4 @@
+from datetime import date
 import pandas as pd
 import streamlit as st
 from storage import init_storage, get_applications, get_stats
@@ -31,18 +32,18 @@ with st.sidebar:
     st.divider()
     with st.expander("Run ad-hoc collection (session only)", expanded=False):
         st.caption(
-            "Useful for testing locally or checking new councils immediately. "
-            "On Streamlit Community Cloud, manual runs are temporary—GitHub Actions handles permanent daily saves."
+            "Useful for testing locally or pulling up to 5 years immediately. "
+            "For permanent 5-year storage, run the GitHub Action workflow with `lookback_days = 1825`."
         )
         source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
-        days = st.slider("Look back (days)", 7, 365, 30, 7)
+        days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
         councils_text = st.text_area("Planning authorities (one per line)", "\n".join(DEFAULT_AUTHORITIES), height=200)
         councils = [x.strip() for x in councils_text.splitlines() if x.strip()]
         if st.button("Run collection now", type="primary", use_container_width=True):
             if not source:
                 st.error("Select at least one source.")
             else:
-                with st.spinner("Collecting planning applications. This may take several minutes..."):
+                with st.spinner("Collecting planning applications. Multi-year pulls may take several minutes..."):
                     try:
                         result = sync_sources(source, councils, days)
                         st.success(f"Collection complete. Retrieved {result['fetched']} records; saved {result['saved']}.")
@@ -70,6 +71,12 @@ if df.empty:
 df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
 df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
 df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
+df["_submitted_dt"] = pd.to_datetime(df["submitted_date"], errors="coerce").dt.date
+
+valid_dates = df["_submitted_dt"].dropna()
+today = date.today()
+default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
+default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
 
 st.subheader("Application pipeline")
 
@@ -118,6 +125,30 @@ with s4:
     st.write("")
     only_with_area = st.checkbox("Only show applications with stated sq ft", value=False)
 
+# Row 3: Submitted Date Range Filter
+d1, d2, d3 = st.columns([1, 1, 2])
+with d1:
+    date_from = st.date_input(
+        "Submitted from",
+        value=default_min_date,
+        min_value=date(2000, 1, 1),
+        max_value=default_max_date,
+    )
+with d2:
+    date_to = st.date_input(
+        "Submitted to",
+        value=default_max_date,
+        min_value=date(2000, 1, 1),
+        max_value=default_max_date,
+    )
+with d3:
+    st.write("")
+    st.write("")
+    st.caption(
+        f"Stored date span: **{default_min_date.isoformat()}** to **{default_max_date.isoformat()}**. "
+        "Adjust dates to narrow the window."
+    )
+
 # Apply filters
 filtered = df.copy()
 if query:
@@ -128,6 +159,14 @@ if statuses:
     filtered = filtered[filtered["status"].isin(statuses)]
 if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
+
+# Date filter: only filter rows when the user narrows the range from defaults
+if date_from > default_min_date or date_to < default_max_date:
+    filtered = filtered[
+        filtered["_submitted_dt"].notna()
+        & (filtered["_submitted_dt"] >= date_from)
+        & (filtered["_submitted_dt"] <= date_to)
+    ]
 
 has_area = filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)
 
@@ -147,7 +186,7 @@ if max_sqft > 0:
 filtered = filtered[(~has_area) | area_match]
 
 # Sort once so table row positions match Lead Detail indices exactly
-display_df = filtered.sort_values(
+display_df = filtered.drop(columns=["_submitted_dt"], errors="ignore").sort_values(
     ["tgw_score", "floor_area_sqft", "submitted_date"],
     ascending=[False, False, False],
     na_position="last",
