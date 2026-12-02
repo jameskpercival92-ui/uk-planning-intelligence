@@ -156,10 +156,8 @@ def reset_whole_page(min_dt: date, max_dt: date):
     st.session_state["sort_by"] = "Submitted date"
     st.session_state["sort_dir"] = "Descending (newest / largest first)"
     st.session_state["selected_lead_idx"] = 0
-    st.session_state["last_table_rows"] = []
     st.session_state["last_qp_lead"] = None
     st.session_state["last_qp_sort"] = None
-    st.session_state.pop("pipeline_table", None)
     st.session_state.pop("lead_detail_dropdown", None)
     st.query_params.pop("lead", None)
     st.query_params.pop("sort", None)
@@ -192,7 +190,8 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
         )
 
     safe_json = json.dumps(records, ensure_ascii=False).replace("</", "<\\/")
-    table_height = min(560, max(160, 44 + len(records) * 38))
+    visible_rows = min(10, max(1, len(records)))
+    table_height = 40 + visible_rows * 36
     arrow = "▲" if is_ascending else "▼"
 
     sub_label = f"Submitted {arrow}" if sort_by == "Submitted date" else "Submitted ⇅"
@@ -260,6 +259,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     background: #eff6ff;
   }}
   tbody tr {{
+    height: 36px;
     border-bottom: 1px solid #f1f5f9;
     cursor: pointer;
     transition: background-color 0.08s ease;
@@ -272,7 +272,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     box-shadow: inset 3px 0 0 #2563eb;
   }}
   td {{
-    padding: 8px 10px;
+    padding: 7px 10px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -417,7 +417,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
 """
     components.html(html_template, height=table_height + 6, scrolling=False)
     if len(df_rows) > max_render:
-        st.caption(f"Showing top {max_render:,} rows in interactive table. Narrow your filters or switch to Standard grid to browse all {len(df_rows):,}.")
+        st.caption(f"Showing top {max_render:,} rows in interactive table (10 visible at a time). Narrow your sidebar filters to refine.")
 
 
 # Load data first so sidebar filters can populate options and date bounds
@@ -694,19 +694,11 @@ if max_sqft > 0:
     filtered = filtered[filtered["floor_area_sqft"] <= max_sqft]
 
 councils_total = int(df["council"].dropna().nunique())
-known_areas_all = df["floor_area_sqft"].dropna()
-known_areas_all = known_areas_all[known_areas_all > 0]
 
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3 = st.columns(3)
 c1.metric("Applications stored", f"{len(df):,}")
-c2.metric(
-    "Stated floor area",
-    f"{len(known_areas_all):,} of {len(df):,}",
-    delta=f"{(len(known_areas_all) / len(df) * 100):.0f}% coverage" if len(df) > 0 else None,
-    delta_color="off",
-)
-c3.metric("Planning authorities", f"{councils_total:,}")
-c4.metric("Last collected", stats["last_sync"] or "Not yet")
+c2.metric("Planning authorities", f"{councils_total:,}")
+c3.metric("Last collected", stats["last_sync"] or "Not yet")
 
 st.divider()
 
@@ -723,31 +715,8 @@ with hdr_right:
         help="Clear all sidebar filters and reset sorting & selected lead.",
     )
 
-
-def _on_sort_widget_change():
-    st.query_params.pop("sort", None)
-    st.query_params.pop("dir", None)
-    st.query_params.pop("lead", None)
-    st.session_state["last_qp_sort"] = None
-    st.session_state["last_qp_lead"] = None
-    st.session_state["selected_lead_idx"] = 0
-    st.session_state.pop("lead_detail_dropdown", None)
-
-
-sort_col1, sort_col2, sort_col3 = st.columns([2, 2, 2])
-with sort_col1:
-    sort_by = st.selectbox("Sort table by", SORT_OPTIONS, key="sort_by", on_change=_on_sort_widget_change)
-with sort_col2:
-    sort_dir = st.selectbox("Sort order", DIR_OPTIONS, key="sort_dir", on_change=_on_sort_widget_change)
-with sort_col3:
-    st.write("")
-    st.write("")
-    use_standard_grid = st.checkbox(
-        "Standard grid",
-        value=False,
-        help="Switch to Streamlit's built-in grid view.",
-    )
-
+sort_by = st.session_state.get("sort_by", SORT_OPTIONS[0])
+sort_dir = st.session_state.get("sort_dir", DIR_OPTIONS[0])
 is_ascending = sort_dir == DIR_OPTIONS[1]
 sort_col_map = {
     "Submitted date": ["_submitted_ts", "floor_area_sqft"],
@@ -769,13 +738,11 @@ known_areas_filtered = known_areas_filtered[known_areas_filtered > 0]
 st.caption(
     f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications ({len(known_areas_filtered):,} with stated area) · "
     f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
-    "Use **Filters** in the left sidebar to refine results; click a row to inspect in **Lead detail** below."
+    "Click **Submitted**, **Area (sq ft)**, or **Area (sq m)** column headers to sort; click a row to view **Lead detail** below."
 )
 
 if "selected_lead_idx" not in st.session_state:
     st.session_state["selected_lead_idx"] = 0
-if "last_table_rows" not in st.session_state:
-    st.session_state["last_table_rows"] = []
 if "last_qp_lead" not in st.session_state:
     st.session_state["last_qp_lead"] = None
 
@@ -804,45 +771,9 @@ if not display_df.empty:
     if st.session_state["selected_lead_idx"] >= len(display_df):
         st.session_state["selected_lead_idx"] = 0
 
-    if not use_standard_grid:
-        render_pipeline_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
-    else:
-        show_cols = [
-            "submitted_date", "council", "reference", "address",
-            "floor_area_sqft", "floor_area_sqm", "size_band",
-            "description", "status", "source_url",
-        ]
-        show_cols = [c for c in show_cols if c in display_df.columns]
+    render_pipeline_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
 
-        table_event = st.dataframe(
-            display_df[show_cols],
-            use_container_width=True,
-            hide_index=True,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="pipeline_table",
-            column_config={
-                "source_url": st.column_config.LinkColumn("Application link", display_text="Open application"),
-                "floor_area_sqft": st.column_config.NumberColumn("Floor area (sq ft)", format="%,.0f"),
-                "floor_area_sqm": st.column_config.NumberColumn("Floor area (sq m)", format="%,.0f"),
-                "size_band": st.column_config.TextColumn("Size tier"),
-            },
-        )
-
-        current_table_rows = list(table_event.selection.rows) if table_event and table_event.selection else []
-        if current_table_rows != st.session_state["last_table_rows"]:
-            st.session_state["last_table_rows"] = current_table_rows
-            new_idx = current_table_rows[0] if current_table_rows else 0
-            if new_idx >= len(display_df):
-                new_idx = 0
-            st.session_state["selected_lead_idx"] = new_idx
-            st.session_state["lead_detail_dropdown"] = choices[new_idx]
-
-csv = display_df.to_csv(index=False).encode("utf-8")
-st.download_button("Download filtered applications (CSV)", csv, "uk_planning_applications.csv", "text/csv")
-
-st.subheader("Lead detail")
-if not display_df.empty:
+    st.subheader("Lead detail")
     if st.session_state.get("lead_detail_dropdown") not in choices:
         st.session_state["lead_detail_dropdown"] = choices[st.session_state["selected_lead_idx"]]
 
@@ -889,5 +820,9 @@ if not display_df.empty:
         if row.get("source_url"):
             st.link_button("Open original application", row["source_url"])
         st.write("Source:", row.get("source", ""))
+
+    st.divider()
+    csv = display_df.to_csv(index=False).encode("utf-8")
+    st.download_button("Download filtered applications (CSV)", csv, "uk_planning_applications.csv", "text/csv")
 
 st.caption("UK Planning Intelligence · v0.3 (Nationwide UK Coverage) · Verify every lead against the original council register.")
