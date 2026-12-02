@@ -20,6 +20,35 @@ def classify_size_band(sqft) -> str:
     return "Small (<50k sq ft)"
 
 
+def clear_core_filters():
+    st.session_state["filter_query"] = ""
+    st.session_state["filter_min_score"] = 0
+    st.session_state["filter_statuses"] = []
+    st.session_state["filter_councils"] = []
+
+
+def clear_area_filters():
+    st.session_state["filter_min_sqft"] = 0
+    st.session_state["filter_max_sqft"] = 0
+    st.session_state["filter_size_bands"] = []
+    st.session_state["filter_only_with_area"] = False
+
+
+def clear_date_filters(min_dt: date, max_dt: date):
+    st.session_state["filter_date_from"] = min_dt
+    st.session_state["filter_date_to"] = max_dt
+
+
+def reset_whole_page(min_dt: date, max_dt: date):
+    clear_core_filters()
+    clear_area_filters()
+    clear_date_filters(min_dt, max_dt)
+    st.session_state["selected_lead_idx"] = 0
+    st.session_state["last_table_rows"] = []
+    st.session_state.pop("pipeline_table", None)
+    st.session_state.pop("lead_detail_dropdown", None)
+
+
 st.title("UK Planning Intelligence")
 st.caption("Planning application monitoring for warehouse, logistics and industrial development")
 
@@ -78,37 +107,91 @@ today = date.today()
 default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
 default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
 
-st.subheader("Application pipeline")
+# Initialize filter session state defaults cleanly
+if "filter_query" not in st.session_state:
+    st.session_state["filter_query"] = ""
+if "filter_min_score" not in st.session_state:
+    st.session_state["filter_min_score"] = 0
+if "filter_statuses" not in st.session_state:
+    st.session_state["filter_statuses"] = []
+if "filter_councils" not in st.session_state:
+    st.session_state["filter_councils"] = []
+if "filter_min_sqft" not in st.session_state:
+    st.session_state["filter_min_sqft"] = 0
+if "filter_max_sqft" not in st.session_state:
+    st.session_state["filter_max_sqft"] = 0
+if "filter_size_bands" not in st.session_state:
+    st.session_state["filter_size_bands"] = []
+if "filter_only_with_area" not in st.session_state:
+    st.session_state["filter_only_with_area"] = False
 
-# Row 1: Text, Score, Status, Council
-f1, f2, f3, f4 = st.columns(4)
+if (
+    "filter_date_from" not in st.session_state
+    or st.session_state.get("_prev_default_min") != default_min_date
+):
+    st.session_state["filter_date_from"] = default_min_date
+    st.session_state["_prev_default_min"] = default_min_date
+
+if (
+    "filter_date_to" not in st.session_state
+    or st.session_state.get("_prev_default_max") != default_max_date
+):
+    st.session_state["filter_date_to"] = default_max_date
+    st.session_state["_prev_default_max"] = default_max_date
+
+# Header with global page reset button
+hdr_left, hdr_right = st.columns([4, 1])
+with hdr_left:
+    st.subheader("Application pipeline")
+with hdr_right:
+    st.button(
+        "🔄 Reset page to default",
+        key="btn_reset_whole_page",
+        on_click=reset_whole_page,
+        args=(default_min_date, default_max_date),
+        use_container_width=True,
+        help="Clear all search, score, status, council, floor area, date filters, and reset selected lead.",
+    )
+
+# Row 1: Text, Score, Status, Council + Clear button
+f1, f2, f3, f4, f_btn = st.columns([2, 2, 2, 2, 1])
 with f1:
-    query = st.text_input("Search", placeholder="Warehouse, applicant, location...")
+    query = st.text_input("Search", placeholder="Warehouse, location, ref...", key="filter_query")
 with f2:
-    min_score = st.slider("Minimum TGW score", 0, 100, 0)
+    min_score = st.slider("Minimum TGW score", 0, 100, key="filter_min_score")
 with f3:
     status_values = sorted([x for x in df["status"].dropna().unique() if str(x).strip()])
-    statuses = st.multiselect("Status", status_values, default=[])
+    statuses = st.multiselect("Status", status_values, key="filter_statuses")
 with f4:
     councils_available = sorted([x for x in df["council"].dropna().unique() if str(x).strip()])
-    council_filter = st.multiselect("Council", councils_available, default=[])
+    council_filter = st.multiselect("Council", councils_available, key="filter_councils")
+with f_btn:
+    st.write("")
+    st.write("")
+    st.button(
+        "Clear filters",
+        key="btn_clear_core",
+        on_click=clear_core_filters,
+        use_container_width=True,
+        help="Clear Search, Minimum TGW score, Status, and Council.",
+    )
 
-# Row 2: Floor Area (SQFT) filter boxes
-s1, s2, s3, s4 = st.columns(4)
+# Row 2: Floor Area (SQFT) filter boxes + Clear button
+s1, s2, s3, s4, s_btn = st.columns([2, 2, 2, 2, 1])
 with s1:
     min_sqft = st.number_input(
         "Min floor area (sq ft)",
         min_value=0,
-        value=0,
         step=10000,
+        key="filter_min_sqft",
         help="Applies to applications with stated floor area; applications without stated floor area remain included.",
     )
 with s2:
     max_sqft = st.number_input(
         "Max floor area (sq ft, 0 = no limit)",
         min_value=0,
-        value=0,
         step=25000,
+        key="filter_max_sqft",
         help="Applies to applications with stated floor area; applications without stated floor area remain included.",
     )
 with s3:
@@ -119,27 +202,37 @@ with s3:
         "Small (<50k sq ft)",
         "Not stated",
     ]
-    selected_bands = st.multiselect("Size tier", band_order, default=[])
+    selected_bands = st.multiselect("Size tier", band_order, key="filter_size_bands")
 with s4:
     st.write("")
     st.write("")
-    only_with_area = st.checkbox("Only show applications with stated sq ft", value=False)
+    only_with_area = st.checkbox("Only show applications with stated sq ft", key="filter_only_with_area")
+with s_btn:
+    st.write("")
+    st.write("")
+    st.button(
+        "Clear area",
+        key="btn_clear_area",
+        on_click=clear_area_filters,
+        use_container_width=True,
+        help="Reset Min/Max floor area, Size tier, and Stated sq ft checkbox.",
+    )
 
-# Row 3: Submitted Date Range Filter
-d1, d2, d3 = st.columns([1, 1, 2])
+# Row 3: Submitted Date Range Filter + Clear Dates button
+d1, d2, d3, d_btn = st.columns([2, 2, 4, 1])
 with d1:
     date_from = st.date_input(
         "Submitted from",
-        value=default_min_date,
         min_value=date(2000, 1, 1),
         max_value=default_max_date,
+        key="filter_date_from",
     )
 with d2:
     date_to = st.date_input(
         "Submitted to",
-        value=default_max_date,
         min_value=date(2000, 1, 1),
         max_value=default_max_date,
+        key="filter_date_to",
     )
 with d3:
     st.write("")
@@ -147,6 +240,17 @@ with d3:
     st.caption(
         f"Stored date span: **{default_min_date.isoformat()}** to **{default_max_date.isoformat()}**. "
         "Adjust dates to narrow the window."
+    )
+with d_btn:
+    st.write("")
+    st.write("")
+    st.button(
+        "Clear dates",
+        key="btn_clear_dates",
+        on_click=clear_date_filters,
+        args=(default_min_date, default_max_date),
+        use_container_width=True,
+        help="Reset Submitted from and Submitted to back to full stored date span.",
     )
 
 # Apply filters
@@ -161,7 +265,9 @@ if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
 
 # Date filter: only filter rows when the user narrows the range from defaults
-if date_from > default_min_date or date_to < default_max_date:
+if date_from > date_to:
+    st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates or click Clear dates.")
+elif date_from > default_min_date or date_to < default_max_date:
     filtered = filtered[
         filtered["_submitted_dt"].notna()
         & (filtered["_submitted_dt"] >= date_from)
