@@ -1,11 +1,79 @@
+import base64
 from datetime import date
+import os
 import pandas as pd
+import requests
 import streamlit as st
-from storage import init_storage, get_applications, get_stats
+from storage import CSV_PATH, init_storage, get_applications, get_stats
 from scraper import sync_sources, DEFAULT_AUTHORITIES
 
 st.set_page_config(page_title="UK Planning Intelligence", page_icon="🏗️", layout="wide")
 init_storage()
+
+DEFAULT_GITHUB_REPO = "jameskpercival92-ui/uk-planning-intelligence"
+DEFAULT_GITHUB_BRANCH = "main"
+
+
+def get_github_token() -> str:
+    try:
+        token = st.secrets.get("GITHUB_TOKEN", "")
+        if token:
+            return str(token).strip()
+    except Exception:
+        pass
+    return os.getenv("GITHUB_TOKEN", "").strip()
+
+
+def push_csv_to_github() -> tuple[bool, str]:
+    token = get_github_token()
+    if not token:
+        return False, "No GITHUB_TOKEN found in Streamlit Secrets."
+
+    if not os.path.exists(CSV_PATH):
+        return False, f"Local CSV not found at {CSV_PATH}."
+
+    try:
+        repo = str(st.secrets.get("GITHUB_REPO", DEFAULT_GITHUB_REPO)).strip()
+    except Exception:
+        repo = DEFAULT_GITHUB_REPO
+
+    try:
+        branch = str(st.secrets.get("GITHUB_BRANCH", DEFAULT_GITHUB_BRANCH)).strip()
+    except Exception:
+        branch = DEFAULT_GITHUB_BRANCH
+
+    api_url = f"https://api.github.com/repos/{repo}/contents/data/planning_applications.csv"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    try:
+        sha = None
+        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=20)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+        elif get_resp.status_code != 404:
+            return False, f"GitHub lookup failed ({get_resp.status_code}): {get_resp.text[:200]}"
+
+        with open(CSV_PATH, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("utf-8")
+
+        payload = {
+            "message": "chore: save planning applications from Streamlit [skip ci]",
+            "content": encoded,
+            "branch": branch,
+        }
+        if sha:
+            payload["sha"] = sha
+
+        put_resp = requests.put(api_url, headers=headers, json=payload, timeout=30)
+        if put_resp.status_code in (200, 201):
+            return True, f"Saved to GitHub (`{repo}` → `data/planning_applications.csv`)."
+        return False, f"GitHub save failed ({put_resp.status_code}): {put_resp.text[:200]}"
+    except Exception as exc:
+        return False, f"GitHub sync error: {exc}"
 
 
 def classify_size_band(sqft) -> str:
@@ -52,18 +120,32 @@ def reset_whole_page(min_dt: date, max_dt: date):
 st.title("UK Planning Intelligence")
 st.caption("Planning application monitoring for warehouse, logistics and industrial development")
 
+has_gh_token = bool(get_github_token())
+
 with st.sidebar:
     st.header("Data & Refresh")
     st.caption("Daily collection runs automatically at 06:00 UTC via GitHub Actions and saves to `data/planning_applications.csv`.")
     if st.button("Reload latest CSV", use_container_width=True):
         st.rerun()
 
+    if has_gh_token:
+        if st.button("Push current CSV to GitHub", use_container_width=True):
+            with st.spinner("Uploading CSV to GitHub..."):
+                ok, msg = push_csv_to_github()
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+    else:
+        st.info("Tip: Add `GITHUB_TOKEN` in Streamlit Secrets to save manual scrapes permanently to GitHub.")
+
     st.divider()
-    with st.expander("Run ad-hoc collection (session only)", expanded=False):
-        st.caption(
-            "Useful for testing locally or pulling up to 5 years immediately. "
-            "For permanent 5-year storage, run the GitHub Action workflow with `lookback_days = 1825`."
-        )
+    with st.expander("Run ad-hoc collection", expanded=False):
+        if has_gh_token:
+            st.caption("GitHub sync is **enabled** — collected records will automatically commit to GitHub when finished.")
+        else:
+            st.caption("GitHub sync is **not configured** — results stay in this session until `GITHUB_TOKEN` is added to Secrets.")
+
         source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
         days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
         councils_text = st.text_area("Planning authorities (one per line)", "\n".join(DEFAULT_AUTHORITIES), height=200)
@@ -78,6 +160,13 @@ with st.sidebar:
                         st.success(f"Collection complete. Retrieved {result['fetched']} records; saved {result['saved']}.")
                         if result["errors"]:
                             st.warning(f"{len(result['errors'])} authority/source requests returned errors.")
+                        if has_gh_token:
+                            with st.spinner("Saving updated CSV permanently to GitHub..."):
+                                ok, msg = push_csv_to_github()
+                                if ok:
+                                    st.success(msg)
+                                else:
+                                    st.error(msg)
                     except Exception as e:
                         st.error(f"Collection failed: {e}")
 
@@ -289,119 +378,4 @@ if min_sqft > 0:
 if max_sqft > 0:
     area_match &= filtered["floor_area_sqft"] <= max_sqft
 
-filtered = filtered[(~has_area) | area_match]
-
-# Sort once so table row positions match Lead Detail indices exactly
-display_df = filtered.drop(columns=["_submitted_dt"], errors="ignore").sort_values(
-    ["tgw_score", "floor_area_sqft", "submitted_date"],
-    ascending=[False, False, False],
-    na_position="last",
-).reset_index(drop=True)
-
-# Applications with stated area metric
-known_areas = display_df["floor_area_sqft"].dropna()
-known_areas = known_areas[known_areas > 0]
-
-c_area, _ = st.columns([1, 3])
-c_area.metric(
-    "Applications with stated area",
-    f"{len(known_areas):,} of {len(display_df):,}",
-    delta=f"{(len(known_areas) / len(display_df) * 100):.0f}% coverage" if len(display_df) > 0 else None,
-    delta_color="off",
-)
-
-st.caption(
-    f"Showing {len(display_df):,} of {len(df):,} stored applications. "
-    "Click any row (or use the checkbox on the left of a row) to inspect it in Lead detail below."
-)
-show_cols = [
-    "tgw_score", "submitted_date", "council", "reference", "address",
-    "floor_area_sqft", "floor_area_sqm", "size_band",
-    "description", "status", "source_url",
-]
-show_cols = [c for c in show_cols if c in display_df.columns]
-
-table_event = st.dataframe(
-    display_df[show_cols],
-    use_container_width=True,
-    hide_index=True,
-    on_select="rerun",
-    selection_mode="single-row",
-    key="pipeline_table",
-    column_config={
-        "source_url": st.column_config.LinkColumn("Application link", display_text="Open application"),
-        "tgw_score": st.column_config.ProgressColumn("TGW score", min_value=0, max_value=100, format="%d"),
-        "floor_area_sqft": st.column_config.NumberColumn("Floor area (sq ft)", format="%,.0f"),
-        "floor_area_sqm": st.column_config.NumberColumn("Floor area (sq m)", format="%,.0f"),
-        "size_band": st.column_config.TextColumn("Size tier"),
-    },
-)
-
-csv = display_df.to_csv(index=False).encode("utf-8")
-st.download_button("Download filtered applications (CSV)", csv, "uk_planning_applications.csv", "text/csv")
-
-st.subheader("Lead detail")
-if not display_df.empty:
-    if "selected_lead_idx" not in st.session_state:
-        st.session_state["selected_lead_idx"] = 0
-    if "last_table_rows" not in st.session_state:
-        st.session_state["last_table_rows"] = []
-
-    current_table_rows = list(table_event.selection.rows) if table_event and table_event.selection else []
-    if current_table_rows != st.session_state["last_table_rows"]:
-        st.session_state["last_table_rows"] = current_table_rows
-        if current_table_rows:
-            st.session_state["selected_lead_idx"] = current_table_rows[0]
-
-    if st.session_state["selected_lead_idx"] >= len(display_df):
-        st.session_state["selected_lead_idx"] = 0
-
-    choices = display_df.apply(
-        lambda r: (
-            f"{r.get('reference', '')} | {r.get('address', '')} | "
-            f"{int(r['floor_area_sqft']):,} sq ft | score {r.get('tgw_score', 0)}"
-            if pd.notna(r.get("floor_area_sqft")) and r.get("floor_area_sqft", 0) > 0
-            else f"{r.get('reference', '')} | {r.get('address', '')} | area n/a | score {r.get('tgw_score', 0)}"
-        ),
-        axis=1,
-    ).tolist()
-
-    def _on_dropdown_change():
-        chosen = st.session_state.get("lead_detail_dropdown")
-        if chosen in choices:
-            st.session_state["selected_lead_idx"] = choices.index(chosen)
-
-    selected = st.selectbox(
-        "Select an application (or click a row in the table above)",
-        choices,
-        index=st.session_state["selected_lead_idx"],
-        key="lead_detail_dropdown",
-        on_change=_on_dropdown_change,
-    )
-    row = display_df.iloc[choices.index(selected)]
-
-    left, right = st.columns(2)
-    with left:
-        st.markdown(f"**{row.get('description', '')}**")
-        st.write("Council:", row.get("council", ""))
-        st.write("Submitted:", row.get("submitted_date", ""))
-        st.write("Status:", row.get("status", ""))
-        st.write("Matched keywords:", row.get("matched_keywords", ""))
-    with right:
-        st.metric("TGW opportunity score", int(row.get("tgw_score", 0) or 0))
-        area_val = row.get("floor_area_sqft")
-        if pd.notna(area_val) and area_val > 0:
-            sqm_val = area_val / 10.7639
-            st.metric(
-                "Extracted floor area",
-                f"{area_val:,.0f} sq ft",
-                delta=f"{sqm_val:,.0f} sq m · {row.get('size_band', '')}",
-                delta_color="off",
-            )
-        else:
-            st.write("Floor area: Not stated in summary text")
-        if row.get("source_url"):
-            st.link_button("Open original application", row["source_url"])
-        st.write("Source:", row.get("source", ""))
-
-st.caption("UK Planning Intelligence · v0.2 (Free Stack) · Verify every lead against the original council register.")
+filtered = filtered[(~has_area) | area_match
