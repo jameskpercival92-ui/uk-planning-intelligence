@@ -4,7 +4,13 @@ on:
   schedule:
     # Runs every morning at 06:00 UTC
     - cron: "0 6 * * *"
-  workflow_dispatch: # Allows manual trigger from the GitHub Actions tab
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: "Days to look back (30 for recent, 1825 for 5 years)"
+        required: false
+        default: "30"
+        type: string
 
 permissions:
   contents: write
@@ -29,7 +35,7 @@ jobs:
 
       - name: Run planning scraper
         env:
-          LOOKBACK_DAYS: "30"
+          LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '30' }}
         run: python scraper.py
 
       - name: Commit and push updated CSV
