@@ -181,12 +181,12 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
                 "submitted": str(r.get("submitted_date", "") or ""),
                 "score": score_num,
                 "council": str(r.get("council", "") or ""),
-                "reference": str(r.get("reference", "") or ""),
+                "description": str(r.get("description", "") or "No description provided."),
                 "address": str(r.get("address", "") or ""),
+                "reference": str(r.get("reference", "") or ""),
                 "sqft": f"{float(area_sqft):,.0f}" if has_area else "—",
                 "sqm": f"{float(area_sqm):,.0f}" if has_area and pd.notna(area_sqm) else "—",
                 "tier": str(r.get("size_band", "Not stated") or "Not stated"),
-                "description": str(r.get("description", "") or "No description provided."),
                 "status": str(r.get("status", "") or ""),
                 "url": str(r.get("source_url", "") or ""),
             }
@@ -194,7 +194,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
 
     safe_json = json.dumps(records, ensure_ascii=False).replace("</", "<\\/")
     visible_rows = min(10, max(1, len(records)))
-    table_height = 40 + visible_rows * 36
+    table_height = 42 + visible_rows * 58
     arrow = "▲" if is_ascending else "▼"
 
     sub_label = f"Submitted {arrow}" if sort_by == "Submitted date" else "Submitted ⇅"
@@ -233,7 +233,8 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     border-radius: 8px;
   }}
   table {{
-    width: 100%;
+    width: max-content;
+    min-width: 100%;
     border-collapse: collapse;
     table-layout: fixed;
   }}
@@ -246,8 +247,9 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     font-weight: 600;
     font-size: 12px;
     text-align: left;
-    padding: 9px 10px;
+    padding: 9px 14px 9px 10px;
     border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #f1f5f9;
     white-space: nowrap;
     user-select: none;
   }}
@@ -263,9 +265,23 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     color: #1d4ed8;
     background: #eff6ff;
   }}
+  .col-resizer {{
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 10;
+    background: transparent;
+  }}
+  .col-resizer:hover,
+  .col-resizer.resizing {{
+    background: #2563eb;
+  }}
   tbody tr {{
-    height: 36px;
-    border-bottom: 1px solid #f1f5f9;
+    min-height: 56px;
+    border-bottom: 1px solid #e5e7eb;
     cursor: pointer;
     transition: background-color 0.08s ease;
   }}
@@ -277,10 +293,23 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     box-shadow: inset 3px 0 0 #2563eb;
   }}
   td {{
-    padding: 7px 10px;
-    white-space: nowrap;
+    padding: 9px 10px;
+    border-right: 1px solid #f8fafc;
+    vertical-align: top;
     overflow: hidden;
     text-overflow: ellipsis;
+  }}
+  td.desc-cell {{
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.38;
+    max-height: 68px;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+  }}
+  td.single-line {{
+    white-space: nowrap;
     vertical-align: middle;
   }}
   .num {{
@@ -289,7 +318,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
   }}
   .score-pill {{
     display: inline-block;
-    padding: 1px 7px;
+    padding: 2px 8px;
     border-radius: 999px;
     font-size: 12px;
     font-weight: 600;
@@ -318,31 +347,31 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
 </head>
 <body>
   <div class="table-wrap" id="table-wrap">
-    <table>
+    <table id="pipeline-table-el">
       <colgroup>
-        <col style="width: 110px;" />
+        <col style="width: 108px;" />
         <col style="width: 96px;" />
-        <col style="width: 155px;" />
-        <col style="width: 125px;" />
-        <col style="width: 230px;" />
-        <col style="width: 110px;" />
-        <col style="width: 100px;" />
-        <col style="width: 140px;" />
-        <col style="width: 240px;" />
-        <col style="width: 120px;" />
-        <col style="width: 66px;" />
+        <col style="width: 150px;" />
+        <col style="width: 520px;" />
+        <col style="width: 250px;" />
+        <col style="width: 145px;" />
+        <col style="width: 112px;" />
+        <col style="width: 104px;" />
+        <col style="width: 145px;" />
+        <col style="width: 130px;" />
+        <col style="width: 72px;" />
       </colgroup>
       <thead>
         <tr>
           <th id="th-submitted" class="{sub_cls}" title="Click to sort by Submitted date">{sub_label}</th>
           <th id="th-score" class="{score_cls}" title="Click to sort by TGW score">{score_label}</th>
           <th>Council</th>
-          <th>Reference</th>
+          <th title="Drag right edge to resize Description">Description</th>
           <th>Address</th>
+          <th>Reference</th>
           <th id="th-sqft" class="{sqft_cls}" title="Click to sort by Floor area (sq ft)">{sqft_label}</th>
           <th id="th-sqm" class="{sqm_cls}" title="Click to sort by Floor area (sq m)">{sqm_label}</th>
           <th>Size tier</th>
-          <th>Description</th>
           <th>Status</th>
           <th>Link</th>
         </tr>
@@ -358,6 +387,10 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     const currentSort = {json.dumps(sort_by)};
     const currentAsc = {json.dumps(is_ascending)};
     const tbody = document.getElementById("tbody");
+    const cols = Array.from(document.querySelectorAll("#pipeline-table-el colgroup col"));
+    const headers = Array.from(document.querySelectorAll("#pipeline-table-el thead th"));
+
+    let isResizing = false;
 
     function updateParentParams(paramsObj) {{
       try {{
@@ -377,6 +410,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     }}
 
     function toggleSortColumn(colName) {{
+      if (isResizing) return;
       const nextAsc = (currentSort === colName) ? !currentAsc : false;
       updateParentParams({{
         sort: colName,
@@ -390,6 +424,41 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     document.getElementById("th-sqft").addEventListener("click", () => toggleSortColumn("Area (sq ft)"));
     document.getElementById("th-sqm").addEventListener("click", () => toggleSortColumn("Area (sq m)"));
 
+    headers.forEach((th, i) => {{
+      const handle = document.createElement("div");
+      handle.className = "col-resizer";
+      handle.title = "Drag to adjust column width";
+      th.appendChild(handle);
+
+      handle.addEventListener("mousedown", (e) => {{
+        e.preventDefault();
+        e.stopPropagation();
+        isResizing = true;
+        handle.classList.add("resizing");
+        const startX = e.clientX;
+        const startWidth = cols[i] ? cols[i].getBoundingClientRect().width : th.getBoundingClientRect().width;
+
+        const onMouseMove = (moveEvt) => {{
+          const newWidth = Math.max(60, startWidth + (moveEvt.clientX - startX));
+          if (cols[i]) {{
+            cols[i].style.width = newWidth + "px";
+          }}
+        }};
+
+        const onMouseUp = () => {{
+          document.removeEventListener("mousemove", onMouseMove);
+          document.removeEventListener("mouseup", onMouseUp);
+          handle.classList.remove("resizing");
+          setTimeout(() => {{
+            isResizing = false;
+          }}, 50);
+        }};
+
+        document.addEventListener("mousemove", onMouseMove);
+        document.addEventListener("mouseup", onMouseUp);
+      }});
+    }});
+
     rows.forEach((r) => {{
       const tr = document.createElement("tr");
       if (r.idx === activeIdx) {{
@@ -397,11 +466,12 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
       }}
 
       const tdSub = document.createElement("td");
+      tdSub.className = "single-line";
       tdSub.textContent = r.submitted;
       tr.appendChild(tdSub);
 
       const tdScore = document.createElement("td");
-      tdScore.className = "num";
+      tdScore.className = "num single-line";
       const badge = document.createElement("span");
       const tierCls = r.score >= 60 ? "score-hi" : (r.score >= 35 ? "score-mid" : "score-lo");
       badge.className = "score-pill " + tierCls;
@@ -409,25 +479,34 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
       tdScore.appendChild(badge);
       tr.appendChild(tdScore);
 
-      const textCols = [
-        {{ val: r.council, cls: "" }},
-        {{ val: r.reference, cls: "" }},
-        {{ val: r.address, cls: "" }},
-        {{ val: r.sqft, cls: "num" }},
-        {{ val: r.sqm, cls: "num" }},
-        {{ val: r.tier, cls: "" }},
-        {{ val: r.description, cls: "" }},
-        {{ val: r.status, cls: "" }},
+      const tdCouncil = document.createElement("td");
+      tdCouncil.className = "single-line";
+      tdCouncil.textContent = r.council;
+      tr.appendChild(tdCouncil);
+
+      const tdDesc = document.createElement("td");
+      tdDesc.className = "desc-cell";
+      tdDesc.textContent = r.description;
+      tr.appendChild(tdDesc);
+
+      const otherCols = [
+        {{ val: r.address, cls: "single-line" }},
+        {{ val: r.reference, cls: "single-line" }},
+        {{ val: r.sqft, cls: "num single-line" }},
+        {{ val: r.sqm, cls: "num single-line" }},
+        {{ val: r.tier, cls: "single-line" }},
+        {{ val: r.status, cls: "single-line" }},
       ];
 
-      textCols.forEach((c) => {{
+      otherCols.forEach((c) => {{
         const td = document.createElement("td");
-        if (c.cls) td.className = c.cls;
+        td.className = c.cls;
         td.textContent = c.val;
         tr.appendChild(td);
       }});
 
       const tdLink = document.createElement("td");
+      tdLink.className = "single-line";
       if (r.url) {{
         const a = document.createElement("a");
         a.href = r.url;
@@ -443,6 +522,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
       tr.appendChild(tdLink);
 
       tr.addEventListener("click", () => {{
+        if (isResizing) return;
         document.querySelectorAll("tbody tr.selected").forEach((el) => el.classList.remove("selected"));
         tr.classList.add("selected");
         updateParentParams({{ lead: String(r.idx) }});
@@ -798,7 +878,7 @@ order_label = "ascending" if is_ascending else "descending"
 st.caption(
     f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications ({len(known_areas_filtered):,} with stated area) · "
     f"Sorted by **{sort_by}** ({order_label}). "
-    "Click **Submitted**, **TGW score**, **Area (sq ft)**, or **Area (sq m)** column headers to sort; click a row to view **Lead detail** below."
+    "Drag any column header border to resize columns; click **Submitted**, **TGW score**, **Area (sq ft)**, or **Area (sq m)** to sort; click a row for **Lead detail**."
 )
 
 if "selected_lead_idx" not in st.session_state:
