@@ -7,7 +7,7 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from storage import CSV_PATH, init_storage, get_applications, get_stats
-from scraper import sync_sources, DEFAULT_AUTHORITIES, get_all_uk_authorities
+from scraper import sync_sources, DEFAULT_AUTHORITIES, get_all_uk_authorities, calculate_tgw_score
 
 st.set_page_config(page_title="UK Planning Intelligence", page_icon="🏗️", layout="wide")
 init_storage()
@@ -15,10 +15,9 @@ init_storage()
 DEFAULT_GITHUB_REPO = "jameskpercival92-ui/uk-planning-intelligence"
 DEFAULT_GITHUB_BRANCH = "main"
 
-SORT_OPTIONS = ["Submitted date", "Area (sq ft)", "Area (sq m)"]
+SORT_OPTIONS = ["Submitted date", "TGW score", "Area (sq ft)", "Area (sq m)"]
 DIR_OPTIONS = ["Descending (newest / largest first)", "Ascending (oldest / smallest first)"]
 
-# Compact styling for sidebar filter boxes
 st.markdown(
     """
     <style>
@@ -135,6 +134,7 @@ def clear_core_filters():
     st.session_state["filter_query"] = ""
     st.session_state["filter_statuses"] = []
     st.session_state["filter_councils"] = []
+    st.session_state["filter_min_score"] = 0
 
 
 def clear_area_filters():
@@ -173,10 +173,13 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
         area_sqft = r.get("floor_area_sqft")
         area_sqm = r.get("floor_area_sqm")
         has_area = pd.notna(area_sqft) and float(area_sqft) > 0
+        score_val = r.get("tgw_score", 0)
+        score_num = int(float(score_val)) if pd.notna(score_val) else 0
         records.append(
             {
                 "idx": int(idx),
                 "submitted": str(r.get("submitted_date", "") or ""),
+                "score": score_num,
                 "council": str(r.get("council", "") or ""),
                 "reference": str(r.get("reference", "") or ""),
                 "address": str(r.get("address", "") or ""),
@@ -195,10 +198,12 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     arrow = "▲" if is_ascending else "▼"
 
     sub_label = f"Submitted {arrow}" if sort_by == "Submitted date" else "Submitted ⇅"
+    score_label = f"TGW score {arrow}" if sort_by == "TGW score" else "TGW score ⇅"
     sqft_label = f"Area (sq ft) {arrow}" if sort_by == "Area (sq ft)" else "Area (sq ft) ⇅"
     sqm_label = f"Area (sq m) {arrow}" if sort_by == "Area (sq m)" else "Area (sq m) ⇅"
 
     sub_cls = "sortable active-sort" if sort_by == "Submitted date" else "sortable"
+    score_cls = "num sortable active-sort" if sort_by == "TGW score" else "num sortable"
     sqft_cls = "num sortable active-sort" if sort_by == "Area (sq ft)" else "num sortable"
     sqm_cls = "num sortable active-sort" if sort_by == "Area (sq m)" else "num sortable"
 
@@ -282,6 +287,25 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     text-align: right;
     font-variant-numeric: tabular-nums;
   }}
+  .score-pill {{
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+  }}
+  .score-hi {{
+    background: #dcfce7;
+    color: #166534;
+  }}
+  .score-mid {{
+    background: #fef9c3;
+    color: #854d0e;
+  }}
+  .score-lo {{
+    background: #f1f5f9;
+    color: #475569;
+  }}
   a.ext-link {{
     color: #2563eb;
     text-decoration: none;
@@ -297,19 +321,21 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     <table>
       <colgroup>
         <col style="width: 110px;" />
-        <col style="width: 160px;" />
-        <col style="width: 130px;" />
-        <col style="width: 240px;" />
-        <col style="width: 115px;" />
-        <col style="width: 105px;" />
-        <col style="width: 145px;" />
-        <col style="width: 250px;" />
+        <col style="width: 96px;" />
+        <col style="width: 155px;" />
         <col style="width: 125px;" />
-        <col style="width: 68px;" />
+        <col style="width: 230px;" />
+        <col style="width: 110px;" />
+        <col style="width: 100px;" />
+        <col style="width: 140px;" />
+        <col style="width: 240px;" />
+        <col style="width: 120px;" />
+        <col style="width: 66px;" />
       </colgroup>
       <thead>
         <tr>
           <th id="th-submitted" class="{sub_cls}" title="Click to sort by Submitted date">{sub_label}</th>
+          <th id="th-score" class="{score_cls}" title="Click to sort by TGW score">{score_label}</th>
           <th>Council</th>
           <th>Reference</th>
           <th>Address</th>
@@ -360,6 +386,7 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
     }}
 
     document.getElementById("th-submitted").addEventListener("click", () => toggleSortColumn("Submitted date"));
+    document.getElementById("th-score").addEventListener("click", () => toggleSortColumn("TGW score"));
     document.getElementById("th-sqft").addEventListener("click", () => toggleSortColumn("Area (sq ft)"));
     document.getElementById("th-sqm").addEventListener("click", () => toggleSortColumn("Area (sq m)"));
 
@@ -369,8 +396,20 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
         tr.classList.add("selected");
       }}
 
+      const tdSub = document.createElement("td");
+      tdSub.textContent = r.submitted;
+      tr.appendChild(tdSub);
+
+      const tdScore = document.createElement("td");
+      tdScore.className = "num";
+      const badge = document.createElement("span");
+      const tierCls = r.score >= 60 ? "score-hi" : (r.score >= 35 ? "score-mid" : "score-lo");
+      badge.className = "score-pill " + tierCls;
+      badge.textContent = String(r.score);
+      tdScore.appendChild(badge);
+      tr.appendChild(tdScore);
+
       const textCols = [
-        {{ val: r.submitted, cls: "" }},
         {{ val: r.council, cls: "" }},
         {{ val: r.reference, cls: "" }},
         {{ val: r.address, cls: "" }},
@@ -420,7 +459,6 @@ def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, 
         st.caption(f"Showing top {max_render:,} rows in interactive table (10 visible at a time). Narrow your sidebar filters to refine.")
 
 
-# Load data first so sidebar filters can populate options and date bounds
 stats = get_stats()
 df = get_applications()
 
@@ -432,6 +470,24 @@ if not df.empty:
     df["_submitted_ts"] = pd.to_datetime(df["submitted_date"], errors="coerce")
     df["_submitted_dt"] = df["_submitted_ts"].dt.date
 
+    if "tgw_score" not in df.columns:
+        df["tgw_score"] = 0
+    df["tgw_score"] = pd.to_numeric(df["tgw_score"], errors="coerce")
+    missing_score_mask = df["tgw_score"].isna() | (df["tgw_score"] <= 0)
+    if missing_score_mask.any():
+        combined_txt = (
+            df.loc[missing_score_mask, "description"].fillna("").astype(str)
+            + " "
+            + df.loc[missing_score_mask, "address"].fillna("").astype(str)
+            + " "
+            + df.loc[missing_score_mask, "matched_keywords"].fillna("").astype(str)
+        )
+        df.loc[missing_score_mask, "tgw_score"] = [
+            calculate_tgw_score(txt, area)
+            for txt, area in zip(combined_txt, df.loc[missing_score_mask, "floor_area_sqft"])
+        ]
+    df["tgw_score"] = df["tgw_score"].fillna(0).astype(int)
+
     valid_dates = df["_submitted_dt"].dropna()
     default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
     default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
@@ -439,13 +495,14 @@ else:
     default_min_date = today
     default_max_date = today
 
-# Initialize filter & sort session state defaults cleanly
 if "filter_query" not in st.session_state:
     st.session_state["filter_query"] = ""
 if "filter_statuses" not in st.session_state:
     st.session_state["filter_statuses"] = []
 if "filter_councils" not in st.session_state:
     st.session_state["filter_councils"] = []
+if "filter_min_score" not in st.session_state:
+    st.session_state["filter_min_score"] = 0
 if "filter_min_sqft" not in st.session_state:
     st.session_state["filter_min_sqft"] = 0
 if "filter_max_sqft" not in st.session_state:
@@ -494,7 +551,6 @@ with st.sidebar:
     else:
         st.info("Tip: Add `GITHUB_TOKEN` in Streamlit Secrets to save manual scrapes permanently to GitHub.")
 
-    # Collapsible vertical Filters section inside Data & Refresh sidebar
     if not df.empty:
         st.divider()
         with st.expander("Filters", expanded=True):
@@ -505,6 +561,8 @@ with st.sidebar:
 
             councils_available = sorted([x for x in df["council"].dropna().unique() if str(x).strip()])
             council_filter = st.multiselect("Council", councils_available, key="filter_councils")
+
+            min_score = st.slider("Min TGW score", min_value=0, max_value=100, step=5, key="filter_min_score")
 
             st.button(
                 "Clear search / status / council",
@@ -583,6 +641,7 @@ with st.sidebar:
         query = ""
         statuses = []
         council_filter = []
+        min_score = 0
         min_sqft = 0
         max_sqft = 0
         selected_bands = []
@@ -645,7 +704,6 @@ if df.empty:
     )
     st.stop()
 
-# Handle column header sort clicks from the HTML table via query params
 qp_sort = st.query_params.get("sort")
 qp_dir = st.query_params.get("dir")
 if qp_sort is not None:
@@ -658,7 +716,6 @@ if qp_sort is not None:
         st.session_state["selected_lead_idx"] = 0
         st.session_state.pop("lead_detail_dropdown", None)
 
-# Apply sidebar filters
 filtered = df.copy()
 if query:
     mask = filtered.fillna("").astype(str).apply(lambda col: col.str.contains(query, case=False, regex=False)).any(axis=1)
@@ -667,6 +724,8 @@ if statuses:
     filtered = filtered[filtered["status"].isin(statuses)]
 if council_filter:
     filtered = filtered[filtered["council"].isin(council_filter)]
+if min_score > 0:
+    filtered = filtered[filtered["tgw_score"] >= min_score]
 
 if date_from > date_to:
     st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates in the sidebar or click Clear date filters.")
@@ -679,7 +738,6 @@ elif date_from > default_min_date or date_to < default_max_date:
 
 has_area = filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)
 
-# Selecting min or max floor area (or checking 'Only show stated sq ft') excludes rows without area data
 if only_with_area or min_sqft > 0 or max_sqft > 0:
     filtered = filtered[has_area]
 
@@ -719,26 +777,28 @@ sort_by = st.session_state.get("sort_by", SORT_OPTIONS[0])
 sort_dir = st.session_state.get("sort_dir", DIR_OPTIONS[0])
 is_ascending = sort_dir == DIR_OPTIONS[1]
 sort_col_map = {
-    "Submitted date": ["_submitted_ts", "floor_area_sqft"],
-    "Area (sq ft)": ["floor_area_sqft", "_submitted_ts"],
-    "Area (sq m)": ["floor_area_sqm", "_submitted_ts"],
+    "Submitted date": ["_submitted_ts", "tgw_score", "floor_area_sqft"],
+    "TGW score": ["tgw_score", "floor_area_sqft", "_submitted_ts"],
+    "Area (sq ft)": ["floor_area_sqft", "tgw_score", "_submitted_ts"],
+    "Area (sq m)": ["floor_area_sqm", "tgw_score", "_submitted_ts"],
 }
-sort_cols = sort_col_map.get(sort_by, ["_submitted_ts", "floor_area_sqft"])
-sort_asc_list = [is_ascending, False]
+sort_cols = sort_col_map.get(sort_by, ["_submitted_ts", "tgw_score", "floor_area_sqft"])
+sort_asc_list = [is_ascending] + [False] * (len(sort_cols) - 1)
 
 display_df = (
     filtered.sort_values(sort_cols, ascending=sort_asc_list, na_position="last")
-    .drop(columns=["_submitted_dt", "_submitted_ts", "tgw_score"], errors="ignore")
+    .drop(columns=["_submitted_dt", "_submitted_ts"], errors="ignore")
     .reset_index(drop=True)
 )
 
 known_areas_filtered = display_df["floor_area_sqft"].dropna()
 known_areas_filtered = known_areas_filtered[known_areas_filtered > 0]
+order_label = "ascending" if is_ascending else "descending"
 
 st.caption(
     f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications ({len(known_areas_filtered):,} with stated area) · "
-    f"Sorted by **{sort_by}** ({'ascending' if is_ascending else 'descending'}). "
-    "Click **Submitted**, **Area (sq ft)**, or **Area (sq m)** column headers to sort; click a row to view **Lead detail** below."
+    f"Sorted by **{sort_by}** ({order_label}). "
+    "Click **Submitted**, **TGW score**, **Area (sq ft)**, or **Area (sq m)** column headers to sort; click a row to view **Lead detail** below."
 )
 
 if "selected_lead_idx" not in st.session_state:
@@ -748,9 +808,9 @@ if "last_qp_lead" not in st.session_state:
 
 choices = [
     (
-        f"#{idx + 1} | {r.get('reference', '')} | {r.get('address', '')} | {int(r['floor_area_sqft']):,} sq ft"
+        f"#{idx + 1} | Score {int(r.get('tgw_score', 0))} | {r.get('reference', '')} | {r.get('address', '')} | {int(r['floor_area_sqft']):,} sq ft"
         if pd.notna(r.get("floor_area_sqft")) and r.get("floor_area_sqft", 0) > 0
-        else f"#{idx + 1} | {r.get('reference', '')} | {r.get('address', '')} | area n/a"
+        else f"#{idx + 1} | Score {int(r.get('tgw_score', 0))} | {r.get('reference', '')} | {r.get('address', '')} | area n/a"
     )
     for idx, r in display_df.iterrows()
 ]
@@ -806,6 +866,7 @@ if not display_df.empty:
         st.write("Status:", row.get("status", ""))
         st.write("Matched keywords:", row.get("matched_keywords", ""))
     with right:
+        st.metric("TGW automation score", f"{int(row.get('tgw_score', 0))} / 100")
         area_val = row.get("floor_area_sqft")
         if pd.notna(area_val) and area_val > 0:
             sqm_val = area_val / 10.7639
