@@ -1,377 +1,889 @@
+import base64
+from datetime import date
 import json
 import os
-import re
-import time
-from datetime import datetime, timedelta, timezone
+import pandas as pd
 import requests
-from storage import upsert_applications
+import streamlit as st
+import streamlit.components.v1 as components
+from storage import CSV_PATH, init_storage, get_applications, get_stats
+from scraper import sync_sources, DEFAULT_AUTHORITIES, get_all_uk_authorities, calculate_tgw_score
 
-PLANIT_URL = "https://www.planit.org.uk/api/applics/json"
-PLANIT_AREAS_URL = "https://www.planit.org.uk/api/areas/json"
-PLANNING_DATA_URL = "https://www.planning.data.gov.uk/entity.json"
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/131.0.0.0 Safari/537.36"
+st.set_page_config(page_title="UK Planning Intelligence", page_icon="🏗️", layout="wide")
+init_storage()
+
+DEFAULT_GITHUB_REPO = "jameskpercival92-ui/uk-planning-intelligence"
+DEFAULT_GITHUB_BRANCH = "main"
+
+SORT_OPTIONS = ["Submitted date", "TGW score", "Area (sq ft)", "Area (sq m)"]
+DIR_OPTIONS = ["Descending (newest / largest first)", "Ascending (oldest / smallest first)"]
+
+st.markdown(
+    """
+    <style>
+      [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+        gap: 0.45rem;
+      }
+      [data-testid="stSidebar"] label p {
+        font-size: 0.8rem !important;
+        margin-bottom: 0.1rem !important;
+      }
+      [data-testid="stSidebar"] input {
+        font-size: 0.82rem !important;
+        padding-top: 0.25rem !important;
+        padding-bottom: 0.25rem !important;
+        min-height: 1.9rem !important;
+      }
+      [data-testid="stSidebar"] [data-baseweb="select"] > div {
+        font-size: 0.82rem !important;
+        min-height: 1.9rem !important;
+        padding-top: 0.1rem !important;
+        padding-bottom: 0.1rem !important;
+      }
+      [data-testid="stSidebar"] [data-baseweb="tag"] {
+        font-size: 0.75rem !important;
+        height: 1.35rem !important;
+      }
+      [data-testid="stSidebar"] button {
+        font-size: 0.8rem !important;
+        padding-top: 0.25rem !important;
+        padding-bottom: 0.25rem !important;
+        min-height: 1.9rem !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
-MAX_LOOKBACK_DAYS = 1825  # 5 years
-
-FALLBACK_UK_AUTHORITIES = [
-    # East Midlands
-    "Amber Valley", "Ashfield", "Bassetlaw", "Blaby", "Bolsover", "Boston", "Broxtowe",
-    "Charnwood", "Chesterfield", "Derby", "Derbyshire Dales", "East Lindsey", "Erewash",
-    "Gedling", "Harborough", "High Peak", "Hinckley and Bosworth", "Leicester", "Lincoln",
-    "Mansfield", "Melton", "Newark and Sherwood", "North East Derbyshire", "North Kesteven",
-    "North Northamptonshire", "North West Leicestershire", "Nottingham", "Oadby and Wigston",
-    "Rushcliffe", "Rutland", "South Derbyshire", "South Holland", "South Kesteven",
-    "West Lindsey", "West Northamptonshire",
-    # West Midlands
-    "Birmingham", "Bromsgrove", "Cannock Chase", "Coventry", "Dudley", "East Staffordshire",
-    "Herefordshire", "Lichfield", "Malvern Hills", "Newcastle-under-Lyme", "North Warwickshire",
-    "Nuneaton and Bedworth", "Redditch", "Rugby", "Sandwell", "Shropshire", "Solihull",
-    "South Staffordshire", "Stafford", "Staffordshire Moorlands", "Stoke-on-Trent",
-    "Stratford-on-Avon", "Tamworth", "Telford and Wrekin", "Walsall", "Warwick",
-    "Wolverhampton", "Worcester", "Wychavon", "Wyre Forest",
-    # East of England
-    "Babergh", "Basildon", "Bedford", "Braintree", "Breckland", "Brentwood", "Broadland",
-    "Broxbourne", "Cambridge", "Castle Point", "Central Bedfordshire", "Chelmsford",
-    "Colchester", "Dacorum", "East Cambridgeshire", "East Hertfordshire", "East Suffolk",
-    "Epping Forest", "Fenland", "Great Yarmouth", "Harlow", "Hertsmere", "Huntingdonshire",
-    "Ipswich", "King's Lynn and West Norfolk", "Luton", "Maldon", "Mid Suffolk",
-    "North Hertfordshire", "North Norfolk", "Norwich", "Peterborough", "Rochford",
-    "South Cambridgeshire", "South Norfolk", "Southend-on-Sea", "St Albans", "Stevenage",
-    "Tendring", "Three Rivers", "Thurrock", "Uttlesford", "Watford", "Welwyn Hatfield",
-    "West Suffolk",
-    # Yorkshire and the Humber
-    "Barnsley", "Bradford", "Calderdale", "Craven", "Doncaster", "East Riding of Yorkshire",
-    "Hambleton", "Harrogate", "Hull", "Kirklees", "Leeds", "North East Lincolnshire",
-    "North Lincolnshire", "North Yorkshire", "Richmondshire", "Rotherham", "Ryedale",
-    "Scarborough", "Selby", "Sheffield", "Wakefield", "York",
-    # North West
-    "Blackburn with Darwen", "Blackpool", "Bolton", "Burnley", "Bury", "Cheshire East",
-    "Cheshire West and Chester", "Chorley", "Cumberland", "Fylde", "Halton", "Hyndburn",
-    "Knowsley", "Lancaster", "Liverpool", "Manchester", "Oldham", "Pendle", "Preston",
-    "Ribble Valley", "Rochdale", "Rossendale", "Salford", "Sefton", "South Ribble",
-    "St Helens", "Stockport", "Tameside", "Trafford", "Warrington", "West Lancashire",
-    "Westmorland and Furness", "Wigan", "Wirral", "Wyre",
-    # North East
-    "County Durham", "Darlington", "Gateshead", "Hartlepool", "Middlesbrough",
-    "Newcastle upon Tyne", "North Tyneside", "Northumberland", "Redcar and Cleveland",
-    "South Tyneside", "Stockton-on-Tees", "Sunderland",
-    # South East
-    "Adur", "Arun", "Ashford", "Basingstoke and Deane", "Bracknell Forest",
-    "Brighton and Hove", "Buckinghamshire", "Canterbury", "Cherwell", "Chichester",
-    "Crawley", "Dartford", "Dover", "East Hampshire", "Eastbourne", "Eastleigh",
-    "Elmbridge", "Epsom and Ewell", "Fareham", "Folkestone and Hythe", "Gosport",
-    "Gravesham", "Guildford", "Hart", "Hastings", "Havant", "Horsham", "Isle of Wight",
-    "Lewes", "Maidstone", "Medway", "Mid Sussex", "Milton Keynes", "Mole Valley",
-    "New Forest", "Oxford", "Portsmouth", "Reading", "Reigate and Banstead", "Rother",
-    "Runnymede", "Rushmoor", "Sevenoaks", "Slough", "South Oxfordshire", "Southampton",
-    "Spelthorne", "Surrey Heath", "Swale", "Tandridge", "Test Valley", "Thanet",
-    "Tonbridge and Malling", "Tunbridge Wells", "Vale of White Horse", "Waverley",
-    "Wealden", "West Berkshire", "West Oxfordshire", "Winchester", "Windsor and Maidenhead",
-    "Woking", "Wokingham", "Worthing",
-    # South West
-    "Bath and North East Somerset", "Bournemouth, Christchurch and Poole", "Bristol",
-    "Cheltenham", "Cornwall", "Cotswold", "Dorset", "East Devon", "Exeter",
-    "Forest of Dean", "Gloucester", "Isles of Scilly", "Mid Devon", "North Devon",
-    "North Somerset", "Plymouth", "Somerset", "South Gloucestershire", "South Hams",
-    "Stroud", "Swindon", "Teignbridge", "Tewkesbury", "Torbay", "Torridge",
-    "West Devon", "Wiltshire",
-    # London Boroughs & Corporations
-    "Barking and Dagenham", "Barnet", "Bexley", "Brent", "Bromley", "Camden",
-    "City of London", "Croydon", "Ealing", "Enfield", "Greenwich", "Hackney",
-    "Hammersmith and Fulham", "Haringey", "Harrow", "Havering", "Hillingdon",
-    "Hounslow", "Islington", "Kensington and Chelsea", "Kingston upon Thames",
-    "Lambeth", "Lewisham", "Merton", "Newham", "Old Oak and Park Royal",
-    "Redbridge", "Richmond upon Thames", "Southwark", "Sutton", "Tower Hamlets",
-    "Waltham Forest", "Wandsworth", "Westminster",
-    # Wales
-    "Blaenau Gwent", "Bridgend", "Caerphilly", "Cardiff", "Carmarthenshire",
-    "Ceredigion", "Conwy", "Denbighshire", "Flintshire", "Gwynedd", "Isle of Anglesey",
-    "Merthyr Tydfil", "Monmouthshire", "Neath Port Talbot", "Newport", "Pembrokeshire",
-    "Powys", "Rhondda Cynon Taf", "Swansea", "Torfaen", "Vale of Glamorgan", "Wrexham",
-    # Scotland
-    "Aberdeen", "Aberdeenshire", "Angus", "Argyll and Bute", "Clackmannanshire",
-    "Dumfries and Galloway", "Dundee", "East Ayrshire", "East Dunbartonshire",
-    "East Lothian", "East Renfrewshire", "Edinburgh", "Falkirk", "Fife", "Glasgow",
-    "Highland", "Inverclyde", "Midlothian", "Moray", "Na h-Eileanan Siar",
-    "North Ayrshire", "North Lanarkshire", "Orkney", "Perth and Kinross",
-    "Renfrewshire", "Scottish Borders", "Shetland", "South Ayrshire",
-    "South Lanarkshire", "Stirling", "West Dunbartonshire", "West Lothian",
-    # Northern Ireland
-    "Antrim and Newtownabbey", "Ards and North Down", "Armagh City, Banbridge and Craigavon",
-    "Belfast", "Causeway Coast and Glens", "Derry City and Strabane",
-    "Fermanagh and Omagh", "Lisburn and Castlereagh", "Mid and East Antrim",
-    "Mid Ulster", "Newry, Mourne and Down",
-]
-
-DEFAULT_AUTHORITIES = FALLBACK_UK_AUTHORITIES
-
-KEYWORDS = [
-    "warehouse", "distribution centre", "distribution center", "logistics", "storage and distribution",
-    "B8", "industrial unit", "fulfilment", "fulfillment", "automated storage", "materials handling",
-    "material handling", "conveyor", "shuttle", "robotic", "pallet", "cold store", "cold storage",
-]
 
 
-def s(v):
-    if v is None:
-        return ""
-    if isinstance(v, (dict, list)):
-        return json.dumps(v, ensure_ascii=False)
-    return str(v).strip()
-
-
-def first(d, keys):
-    for k in keys:
-        if k in d and d[k] not in (None, ""):
-            return d[k]
-    return ""
-
-
-def get_list_payload(data):
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for k in ("applications", "results", "data", "items", "records", "areas", "features"):
-            if isinstance(data.get(k), list):
-                return data[k]
-    return []
-
-
-def request_headers():
-    return {
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json, text/plain, */*",
-    }
-
-
-def get_all_uk_authorities() -> list[str]:
-    """Fetch the full live directory of UK planning authorities from PlanIt (~417 authorities)."""
-    names = []
-    seen = set()
-    page = 1
-    page_size = 500
+def get_github_token() -> str:
     try:
-        while page <= 5:
-            r = requests.get(
-                PLANIT_AREAS_URL,
-                params={"pg_sz": page_size, "page": page},
-                headers=request_headers(),
-                timeout=30,
-            )
-            r.raise_for_status()
-            items = get_list_payload(r.json())
-            if not items:
-                break
-            added = 0
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                props = item.get("properties") if isinstance(item.get("properties"), dict) else item
-                name = s(first(props, ["name", "area_name", "title", "authority"]))
-                if name and name.lower() not in seen:
-                    seen.add(name.lower())
-                    names.append(name)
-                    added += 1
-            if len(items) < page_size or added == 0:
-                break
-            page += 1
-    except Exception as exc:
-        print(f"[scraper] Warning fetching PlanIt areas directory: {exc}")
-
-    return sorted(names) if len(names) >= 100 else list(FALLBACK_UK_AUTHORITIES)
+        token = st.secrets.get("GITHUB_TOKEN", "")
+        if token:
+            return str(token).strip()
+    except Exception:
+        pass
+    return os.getenv("GITHUB_TOKEN", "").strip()
 
 
-def extract_area_sqft(text):
-    t = (text or "").lower().replace(",", "")
-    patterns = [
-        (r"(\d+(?:\.\d+)?)\s*(?:sq\.?\s*ft|sqft|square feet|square foot)", 1),
-        (r"(\d+(?:\.\d+)?)\s*(?:sq\.?\s*m|sqm|square metres|square meters|m2|m²)", 10.7639),
-    ]
-    vals = []
-    for pattern, mult in patterns:
-        for m in re.findall(pattern, t):
-            try:
-                vals.append(float(m) * mult)
-            except ValueError:
-                pass
-    return round(max(vals), 1) if vals else None
+def push_csv_to_github() -> tuple[bool, str]:
+    token = get_github_token()
+    if not token:
+        return False, "No GITHUB_TOKEN found in Streamlit Secrets."
 
+    if not os.path.exists(CSV_PATH):
+        return False, f"Local CSV not found at {CSV_PATH}."
 
-def normalise(item, source, council_hint=""):
-    raw = item if isinstance(item, dict) else {}
-    d = dict(raw)
-    if isinstance(raw.get("other_fields"), dict):
-        for k, v in raw["other_fields"].items():
-            if k not in d or d[k] in (None, ""):
-                d[k] = v
+    try:
+        repo = str(st.secrets.get("GITHUB_REPO", DEFAULT_GITHUB_REPO)).strip()
+    except Exception:
+        repo = DEFAULT_GITHUB_REPO
 
-    desc = s(first(d, ["description", "proposal", "development_description", "name", "title", "details"]))
-    council = s(first(d, ["area_name", "authority", "council", "lpa_name", "local_planning_authority"])) or council_hint
-    ref = s(first(d, ["reference", "application_reference", "app_ref", "uid", "name", "id"]))
-    address = s(first(d, ["address", "site_address", "location", "address_text", "site"]))
-    submitted = s(first(d, ["start_date", "received", "received_date", "valid_date", "submitted_date", "date_received"]))
-    status = s(first(d, ["status", "app_state", "decision", "decision_status"]))
-    applicant = s(first(d, ["applicant", "applicant_name", "applicantname", "organisation-entity"]))
-    agent = s(first(d, ["agent", "agent_name", "agentname"]))
-    use = s(first(d, ["use_class", "useClass", "class"]))
-    url = s(first(d, ["link", "url", "application_url", "source_url", "web_url"]))
-    if url.startswith("/"):
-        url = "https://www.planit.org.uk" + url
-    area = extract_area_sqft(" ".join([desc, address, s(d)]))
-    source_id = ref or s(first(d, ["uid", "id", "url"])) or str(abs(hash(json.dumps(raw, sort_keys=True, default=str))))
-    matched = [k for k in KEYWORDS if k.lower() in (desc + " " + s(d)).lower()]
-    return {
-        "source": source,
-        "source_id": source_id,
-        "reference": ref,
-        "council": council,
-        "address": address,
-        "postcode": s(first(d, ["postcode", "post_code"])),
-        "description": desc,
-        "applicant": applicant,
-        "agent": agent,
-        "status": status,
-        "submitted_date": submitted,
-        "decision_date": s(first(d, ["decided_date", "decision_date"])),
-        "application_type": s(first(d, ["application_type", "app_type", "type"])),
-        "floor_area_sqft": area,
-        "use_class": use,
-        "source_url": url,
-        "tgw_score": 0,
-        "matched_keywords": ", ".join(matched),
+    try:
+        branch = str(st.secrets.get("GITHUB_BRANCH", DEFAULT_GITHUB_BRANCH)).strip()
+    except Exception:
+        branch = DEFAULT_GITHUB_BRANCH
+
+    api_url = f"https://api.github.com/repos/{repo}/contents/data/planning_applications.csv"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
     }
 
+    try:
+        sha = None
+        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=20)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+        elif get_resp.status_code != 404:
+            return False, f"GitHub lookup failed ({get_resp.status_code}): {get_resp.text[:200]}"
 
-def fetch_planit(council, days, max_pages=40):
-    days = min(max(int(days), 1), MAX_LOOKBACK_DAYS)
-    end_dt = datetime.now(timezone.utc).date()
-    start_dt = end_dt - timedelta(days=days)
+        with open(CSV_PATH, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("utf-8")
 
-    all_items = []
-    seen_uids = set()
-    page = 1
-    page_size = 100
-
-    while page <= max_pages:
-        params = {
-            "auth": council,
-            "start_date": start_dt.isoformat(),
-            "end_date": end_dt.isoformat(),
-            "pg_sz": page_size,
-            "page": page,
+        payload = {
+            "message": "chore: save planning applications from Streamlit [skip ci]",
+            "content": encoded,
+            "branch": branch,
         }
-        r = requests.get(PLANIT_URL, params=params, headers=request_headers(), timeout=45)
-        r.raise_for_status()
-        payload = r.json()
-        if isinstance(payload, dict) and payload.get("error"):
-            raise RuntimeError(f"PlanIt API error for '{council}': {payload['error']}")
-        batch = get_list_payload(payload)
-        if not batch:
-            break
+        if sha:
+            payload["sha"] = sha
 
-        new_in_batch = 0
-        for item in batch:
-            uid = s(first(item, ["uid", "reference", "application_reference", "name", "id"])) if isinstance(item, dict) else str(item)
-            if uid and uid in seen_uids:
-                continue
-            if uid:
-                seen_uids.add(uid)
-            all_items.append(item)
-            new_in_batch += 1
-
-        if len(batch) < page_size or new_in_batch == 0:
-            break
-        page += 1
-        time.sleep(0.15)
-
-    return all_items
+        put_resp = requests.put(api_url, headers=headers, json=payload, timeout=30)
+        if put_resp.status_code in (200, 201):
+            return True, f"Saved to GitHub (`{repo}` → `data/planning_applications.csv`)."
+        return False, f"GitHub save failed ({put_resp.status_code}): {put_resp.text[:200]}"
+    except Exception as exc:
+        return False, f"GitHub sync error: {exc}"
 
 
-def sync_sources(sources, councils, days=30, verbose=False):
-    days = min(max(int(days), 1), MAX_LOOKBACK_DAYS)
+def classify_size_band(sqft) -> str:
+    if pd.isna(sqft) or sqft <= 0:
+        return "Not stated"
+    if sqft >= 200000:
+        return "XL (200k+ sq ft)"
+    if sqft >= 100000:
+        return "Large (100k–199k sq ft)"
+    if sqft >= 50000:
+        return "Mid (50k–99k sq ft)"
+    return "Small (<50k sq ft)"
+
+
+def clear_core_filters():
+    st.session_state["filter_query"] = ""
+    st.session_state["filter_statuses"] = []
+    st.session_state["filter_councils"] = []
+    st.session_state["filter_min_score"] = 0
+
+
+def clear_area_filters():
+    st.session_state["filter_min_sqft"] = 0
+    st.session_state["filter_max_sqft"] = 0
+    st.session_state["filter_size_bands"] = []
+    st.session_state["filter_only_with_area"] = False
+
+
+def clear_date_filters(min_dt: date, max_dt: date):
+    st.session_state["filter_date_from"] = min_dt
+    st.session_state["filter_date_to"] = max_dt
+
+
+def reset_whole_page(min_dt: date, max_dt: date):
+    clear_core_filters()
+    clear_area_filters()
+    clear_date_filters(min_dt, max_dt)
+    st.session_state["sort_by"] = "Submitted date"
+    st.session_state["sort_dir"] = "Descending (newest / largest first)"
+    st.session_state["selected_lead_idx"] = 0
+    st.session_state["last_qp_lead"] = None
+    st.session_state["last_qp_sort"] = None
+    st.session_state.pop("lead_detail_dropdown", None)
+    st.query_params.pop("lead", None)
+    st.query_params.pop("sort", None)
+    st.query_params.pop("dir", None)
+
+
+def render_pipeline_table(df_rows: pd.DataFrame, active_idx: int, sort_by: str, is_ascending: bool):
+    max_render = 500
+    subset = df_rows.head(max_render)
+
     records = []
-    errors = []
+    for idx, r in subset.iterrows():
+        area_sqft = r.get("floor_area_sqft")
+        area_sqm = r.get("floor_area_sqm")
+        has_area = pd.notna(area_sqft) and float(area_sqft) > 0
+        score_val = r.get("tgw_score", 0)
+        score_num = int(float(score_val)) if pd.notna(score_val) else 0
+        records.append(
+            {
+                "idx": int(idx),
+                "submitted": str(r.get("submitted_date", "") or ""),
+                "score": score_num,
+                "council": str(r.get("council", "") or ""),
+                "reference": str(r.get("reference", "") or ""),
+                "address": str(r.get("address", "") or ""),
+                "sqft": f"{float(area_sqft):,.0f}" if has_area else "—",
+                "sqm": f"{float(area_sqm):,.0f}" if has_area and pd.notna(area_sqm) else "—",
+                "tier": str(r.get("size_band", "Not stated") or "Not stated"),
+                "description": str(r.get("description", "") or "No description provided."),
+                "status": str(r.get("status", "") or ""),
+                "url": str(r.get("source_url", "") or ""),
+            }
+        )
 
-    if not councils or (len(councils) == 1 and councils[0].strip().upper() == "ALL"):
-        councils = get_all_uk_authorities()
+    safe_json = json.dumps(records, ensure_ascii=False).replace("</", "<\\/")
+    visible_rows = min(10, max(1, len(records)))
+    table_height = 40 + visible_rows * 36
+    arrow = "▲" if is_ascending else "▼"
 
-    is_nationwide = len(councils) >= 250
-    max_pages = 20 if (is_nationwide and days > 90) else 40
-    pause_sec = 0.15 if len(councils) > 80 else 0.3
+    sub_label = f"Submitted {arrow}" if sort_by == "Submitted date" else "Submitted ⇅"
+    score_label = f"TGW score {arrow}" if sort_by == "TGW score" else "TGW score ⇅"
+    sqft_label = f"Area (sq ft) {arrow}" if sort_by == "Area (sq ft)" else "Area (sq ft) ⇅"
+    sqm_label = f"Area (sq m) {arrow}" if sort_by == "Area (sq m)" else "Area (sq m) ⇅"
 
-    for idx, council in enumerate(councils, start=1):
-        if "PlanIt" in sources:
-            try:
-                items = fetch_planit(council, days, max_pages=max_pages)
-                for item in items:
-                    records.append(normalise(item, "PlanIt", council))
-                if verbose:
-                    print(f"[PlanIt] {council}: {len(items)} records")
-            except Exception as e:
-                msg = f"PlanIt / {council}: {e}"
-                errors.append(msg)
-                print(f"[ERROR] {msg}")
-            time.sleep(pause_sec)
+    sub_cls = "sortable active-sort" if sort_by == "Submitted date" else "sortable"
+    score_cls = "num sortable active-sort" if sort_by == "TGW score" else "num sortable"
+    sqft_cls = "num sortable active-sort" if sort_by == "Area (sq ft)" else "num sortable"
+    sqm_cls = "num sortable active-sort" if sort_by == "Area (sq m)" else "num sortable"
 
-        if verbose and idx % 25 == 0:
-            print(f"Progress: {idx}/{len(councils)} authorities queried ({len(records):,} records so far)...")
+    html_template = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }}
+  body {{
+    font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13.5px;
+    color: #1f2937;
+    background: #ffffff;
+    overflow: hidden;
+  }}
+  .table-wrap {{
+    width: 100%;
+    height: {table_height}px;
+    overflow: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }}
+  thead th {{
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: #f8fafc;
+    color: #475569;
+    font-weight: 600;
+    font-size: 12px;
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid #e2e8f0;
+    white-space: nowrap;
+    user-select: none;
+  }}
+  thead th.sortable {{
+    cursor: pointer;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }}
+  thead th.sortable:hover {{
+    background: #eef2ff;
+    color: #1d4ed8;
+  }}
+  thead th.active-sort {{
+    color: #1d4ed8;
+    background: #eff6ff;
+  }}
+  tbody tr {{
+    height: 36px;
+    border-bottom: 1px solid #f1f5f9;
+    cursor: pointer;
+    transition: background-color 0.08s ease;
+  }}
+  tbody tr:hover {{
+    background-color: #f0f6ff;
+  }}
+  tbody tr.selected {{
+    background-color: #e0edff;
+    box-shadow: inset 3px 0 0 #2563eb;
+  }}
+  td {{
+    padding: 7px 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+  }}
+  .num {{
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }}
+  .score-pill {{
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+  }}
+  .score-hi {{
+    background: #dcfce7;
+    color: #166534;
+  }}
+  .score-mid {{
+    background: #fef9c3;
+    color: #854d0e;
+  }}
+  .score-lo {{
+    background: #f1f5f9;
+    color: #475569;
+  }}
+  a.ext-link {{
+    color: #2563eb;
+    text-decoration: none;
+    font-weight: 500;
+  }}
+  a.ext-link:hover {{
+    text-decoration: underline;
+  }}
+</style>
+</head>
+<body>
+  <div class="table-wrap" id="table-wrap">
+    <table>
+      <colgroup>
+        <col style="width: 110px;" />
+        <col style="width: 96px;" />
+        <col style="width: 155px;" />
+        <col style="width: 125px;" />
+        <col style="width: 230px;" />
+        <col style="width: 110px;" />
+        <col style="width: 100px;" />
+        <col style="width: 140px;" />
+        <col style="width: 240px;" />
+        <col style="width: 120px;" />
+        <col style="width: 66px;" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th id="th-submitted" class="{sub_cls}" title="Click to sort by Submitted date">{sub_label}</th>
+          <th id="th-score" class="{score_cls}" title="Click to sort by TGW score">{score_label}</th>
+          <th>Council</th>
+          <th>Reference</th>
+          <th>Address</th>
+          <th id="th-sqft" class="{sqft_cls}" title="Click to sort by Floor area (sq ft)">{sqft_label}</th>
+          <th id="th-sqm" class="{sqm_cls}" title="Click to sort by Floor area (sq m)">{sqm_label}</th>
+          <th>Size tier</th>
+          <th>Description</th>
+          <th>Status</th>
+          <th>Link</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
 
-    if "Planning Data UK" in sources:
-        try:
-            since = datetime.now(timezone.utc) - timedelta(days=days)
-            params = [
-                ("dataset", "planning-application"),
-                ("start_date_year", str(since.year)),
-                ("start_date_month", str(since.month)),
-                ("start_date_day", str(since.day)),
-                ("start_date_match", "since"),
-                ("limit", "100"),
+  <script id="rows-data" type="application/json">{safe_json}</script>
+  <script>
+    const rows = JSON.parse(document.getElementById("rows-data").textContent);
+    const activeIdx = {int(active_idx)};
+    const currentSort = {json.dumps(sort_by)};
+    const currentAsc = {json.dumps(is_ascending)};
+    const tbody = document.getElementById("tbody");
+
+    function updateParentParams(paramsObj) {{
+      try {{
+        const url = new URL(window.parent.location.href);
+        Object.entries(paramsObj).forEach(([k, v]) => {{
+          if (v === null || v === undefined) {{
+            url.searchParams.delete(k);
+          }} else {{
+            url.searchParams.set(k, String(v));
+          }}
+        }});
+        window.parent.history.pushState({{}}, "", url.toString());
+        window.parent.dispatchEvent(new PopStateEvent("popstate"));
+      }} catch (err) {{
+        console.warn("Could not update parent query params:", err);
+      }}
+    }}
+
+    function toggleSortColumn(colName) {{
+      const nextAsc = (currentSort === colName) ? !currentAsc : false;
+      updateParentParams({{
+        sort: colName,
+        dir: nextAsc ? "asc" : "desc",
+        lead: "0"
+      }});
+    }}
+
+    document.getElementById("th-submitted").addEventListener("click", () => toggleSortColumn("Submitted date"));
+    document.getElementById("th-score").addEventListener("click", () => toggleSortColumn("TGW score"));
+    document.getElementById("th-sqft").addEventListener("click", () => toggleSortColumn("Area (sq ft)"));
+    document.getElementById("th-sqm").addEventListener("click", () => toggleSortColumn("Area (sq m)"));
+
+    rows.forEach((r) => {{
+      const tr = document.createElement("tr");
+      if (r.idx === activeIdx) {{
+        tr.classList.add("selected");
+      }}
+
+      const tdSub = document.createElement("td");
+      tdSub.textContent = r.submitted;
+      tr.appendChild(tdSub);
+
+      const tdScore = document.createElement("td");
+      tdScore.className = "num";
+      const badge = document.createElement("span");
+      const tierCls = r.score >= 60 ? "score-hi" : (r.score >= 35 ? "score-mid" : "score-lo");
+      badge.className = "score-pill " + tierCls;
+      badge.textContent = String(r.score);
+      tdScore.appendChild(badge);
+      tr.appendChild(tdScore);
+
+      const textCols = [
+        {{ val: r.council, cls: "" }},
+        {{ val: r.reference, cls: "" }},
+        {{ val: r.address, cls: "" }},
+        {{ val: r.sqft, cls: "num" }},
+        {{ val: r.sqm, cls: "num" }},
+        {{ val: r.tier, cls: "" }},
+        {{ val: r.description, cls: "" }},
+        {{ val: r.status, cls: "" }},
+      ];
+
+      textCols.forEach((c) => {{
+        const td = document.createElement("td");
+        if (c.cls) td.className = c.cls;
+        td.textContent = c.val;
+        tr.appendChild(td);
+      }});
+
+      const tdLink = document.createElement("td");
+      if (r.url) {{
+        const a = document.createElement("a");
+        a.href = r.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = "ext-link";
+        a.textContent = "Open ↗";
+        a.addEventListener("click", (ev) => ev.stopPropagation());
+        tdLink.appendChild(a);
+      }} else {{
+        tdLink.textContent = "—";
+      }}
+      tr.appendChild(tdLink);
+
+      tr.addEventListener("click", () => {{
+        document.querySelectorAll("tbody tr.selected").forEach((el) => el.classList.remove("selected"));
+        tr.classList.add("selected");
+        updateParentParams({{ lead: String(r.idx) }});
+      }});
+
+      tbody.appendChild(tr);
+    }});
+  </script>
+</body>
+</html>
+"""
+    components.html(html_template, height=table_height + 6, scrolling=False)
+    if len(df_rows) > max_render:
+        st.caption(f"Showing top {max_render:,} rows in interactive table (10 visible at a time). Narrow your sidebar filters to refine.")
+
+
+stats = get_stats()
+df = get_applications()
+
+today = date.today()
+if not df.empty:
+    df["floor_area_sqft"] = pd.to_numeric(df["floor_area_sqft"], errors="coerce")
+    df["floor_area_sqm"] = (df["floor_area_sqft"] / 10.7639).round(0)
+    df["size_band"] = df["floor_area_sqft"].apply(classify_size_band)
+    df["_submitted_ts"] = pd.to_datetime(df["submitted_date"], errors="coerce")
+    df["_submitted_dt"] = df["_submitted_ts"].dt.date
+
+    if "tgw_score" not in df.columns:
+        df["tgw_score"] = 0
+    df["tgw_score"] = pd.to_numeric(df["tgw_score"], errors="coerce")
+    missing_score_mask = df["tgw_score"].isna() | (df["tgw_score"] <= 0)
+    if missing_score_mask.any():
+        combined_txt = (
+            df.loc[missing_score_mask, "description"].fillna("").astype(str)
+            + " "
+            + df.loc[missing_score_mask, "address"].fillna("").astype(str)
+            + " "
+            + df.loc[missing_score_mask, "matched_keywords"].fillna("").astype(str)
+        )
+        df.loc[missing_score_mask, "tgw_score"] = [
+            calculate_tgw_score(txt, area)
+            for txt, area in zip(combined_txt, df.loc[missing_score_mask, "floor_area_sqft"])
+        ]
+    df["tgw_score"] = df["tgw_score"].fillna(0).astype(int)
+
+    valid_dates = df["_submitted_dt"].dropna()
+    default_min_date = min(valid_dates.min(), today) if not valid_dates.empty else today
+    default_max_date = max(valid_dates.max(), today) if not valid_dates.empty else today
+else:
+    default_min_date = today
+    default_max_date = today
+
+if "filter_query" not in st.session_state:
+    st.session_state["filter_query"] = ""
+if "filter_statuses" not in st.session_state:
+    st.session_state["filter_statuses"] = []
+if "filter_councils" not in st.session_state:
+    st.session_state["filter_councils"] = []
+if "filter_min_score" not in st.session_state:
+    st.session_state["filter_min_score"] = 0
+if "filter_min_sqft" not in st.session_state:
+    st.session_state["filter_min_sqft"] = 0
+if "filter_max_sqft" not in st.session_state:
+    st.session_state["filter_max_sqft"] = 0
+if "filter_size_bands" not in st.session_state:
+    st.session_state["filter_size_bands"] = []
+if "filter_only_with_area" not in st.session_state:
+    st.session_state["filter_only_with_area"] = False
+if "sort_by" not in st.session_state:
+    st.session_state["sort_by"] = SORT_OPTIONS[0]
+if "sort_dir" not in st.session_state:
+    st.session_state["sort_dir"] = DIR_OPTIONS[0]
+if "last_qp_sort" not in st.session_state:
+    st.session_state["last_qp_sort"] = None
+
+if (
+    "filter_date_from" not in st.session_state
+    or st.session_state.get("_prev_default_min") != default_min_date
+):
+    st.session_state["filter_date_from"] = default_min_date
+    st.session_state["_prev_default_min"] = default_min_date
+
+if (
+    "filter_date_to" not in st.session_state
+    or st.session_state.get("_prev_default_max") != default_max_date
+):
+    st.session_state["filter_date_to"] = default_max_date
+    st.session_state["_prev_default_max"] = default_max_date
+
+has_gh_token = bool(get_github_token())
+
+with st.sidebar:
+    st.header("Data & Refresh")
+    st.caption("Daily collection runs at 06:00 UTC via GitHub Actions and saves to `data/planning_applications.csv`.")
+    if st.button("Reload latest CSV", use_container_width=True):
+        st.rerun()
+
+    if has_gh_token:
+        if st.button("Push current CSV to GitHub", use_container_width=True):
+            with st.spinner("Uploading CSV to GitHub..."):
+                ok, msg = push_csv_to_github()
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+    else:
+        st.info("Tip: Add `GITHUB_TOKEN` in Streamlit Secrets to save manual scrapes permanently to GitHub.")
+
+    if not df.empty:
+        st.divider()
+        with st.expander("Filters", expanded=True):
+            query = st.text_input("Search", placeholder="Warehouse, location, ref...", key="filter_query")
+
+            status_values = sorted([x for x in df["status"].dropna().unique() if str(x).strip()])
+            statuses = st.multiselect("Status", status_values, key="filter_statuses")
+
+            councils_available = sorted([x for x in df["council"].dropna().unique() if str(x).strip()])
+            council_filter = st.multiselect("Council", councils_available, key="filter_councils")
+
+            min_score = st.slider("Min TGW score", min_value=0, max_value=100, step=5, key="filter_min_score")
+
+            st.button(
+                "Clear search / status / council",
+                key="btn_clear_core",
+                on_click=clear_core_filters,
+                use_container_width=True,
+            )
+
+            st.divider()
+
+            min_sqft = st.number_input(
+                "Min floor area (sq ft)",
+                min_value=0,
+                step=10000,
+                key="filter_min_sqft",
+                help="Only shows applications with stated floor area at or above this value.",
+            )
+            max_sqft = st.number_input(
+                "Max floor area (sq ft, 0 = no limit)",
+                min_value=0,
+                step=25000,
+                key="filter_max_sqft",
+                help="Only shows applications with stated floor area at or below this value (0 = no upper limit).",
+            )
+            band_order = [
+                "XL (200k+ sq ft)",
+                "Large (100k–199k sq ft)",
+                "Mid (50k–99k sq ft)",
+                "Small (<50k sq ft)",
+                "Not stated",
             ]
-            offset = 0
-            allowed = {c.lower() for c in councils}
-            max_offset = 50000 if days > 365 else 15000
-            while offset < max_offset:
-                r = requests.get(
-                    PLANNING_DATA_URL,
-                    params=params + [("offset", str(offset))],
-                    headers=request_headers(),
-                    timeout=60,
-                )
-                r.raise_for_status()
-                entities = r.json().get("entities", [])
-                if not entities:
-                    break
-                for e in entities:
-                    auth = s(first(e, ["organisation", "local-planning-authority", "authority"]))
-                    if is_nationwide or (auth and any(c in auth.lower() or auth.lower() in c for c in allowed)):
-                        records.append(normalise(e, "Planning Data UK", auth))
-                if len(entities) < 100:
-                    break
-                offset += 100
-                time.sleep(0.2)
-        except Exception as e:
-            msg = f"Planning Data UK: {e}"
-            errors.append(msg)
-            print(f"[ERROR] {msg}")
+            selected_bands = st.multiselect("Size tier", band_order, key="filter_size_bands")
+            only_with_area = st.checkbox("Only show stated sq ft", key="filter_only_with_area")
 
-    saved = upsert_applications(records)
-    return {"fetched": len(records), "saved": saved, "errors": errors, "authorities_queried": len(councils)}
+            st.button(
+                "Clear floor area filters",
+                key="btn_clear_area",
+                on_click=clear_area_filters,
+                use_container_width=True,
+            )
 
+            st.divider()
 
-if __name__ == "__main__":
-    raw_days = int(os.getenv("LOOKBACK_DAYS", "30"))
-    lookback = min(max(raw_days, 1), MAX_LOOKBACK_DAYS)
-    all_auths = get_all_uk_authorities()
-    print(f"Starting nationwide UK planning scrape (lookback={lookback} days, authorities={len(all_auths)})...")
-    result = sync_sources(["PlanIt", "Planning Data UK"], all_auths, days=lookback, verbose=True)
-    print(
-        f"Done. Authorities: {result['authorities_queried']} | "
-        f"Fetched: {result['fetched']} | Saved/Updated: {result['saved']} | Errors: {len(result['errors'])}"
+            date_from = st.date_input(
+                "Submitted from",
+                min_value=date(2000, 1, 1),
+                max_value=default_max_date,
+                key="filter_date_from",
+            )
+            date_to = st.date_input(
+                "Submitted to",
+                min_value=date(2000, 1, 1),
+                max_value=default_max_date,
+                key="filter_date_to",
+            )
+            st.caption(f"Span: {default_min_date.isoformat()} to {default_max_date.isoformat()}")
+
+            st.button(
+                "Clear date filters",
+                key="btn_clear_dates",
+                on_click=clear_date_filters,
+                args=(default_min_date, default_max_date),
+                use_container_width=True,
+            )
+
+            st.divider()
+
+            st.button(
+                "🔄 Reset all filters & page",
+                key="btn_reset_sidebar_page",
+                on_click=reset_whole_page,
+                args=(default_min_date, default_max_date),
+                use_container_width=True,
+            )
+    else:
+        query = ""
+        statuses = []
+        council_filter = []
+        min_score = 0
+        min_sqft = 0
+        max_sqft = 0
+        selected_bands = []
+        only_with_area = False
+        date_from = default_min_date
+        date_to = default_max_date
+
+    st.divider()
+    with st.expander("Run ad-hoc collection", expanded=False):
+        if has_gh_token:
+            st.caption("GitHub sync is **enabled** — collected records will automatically commit to GitHub when finished.")
+        else:
+            st.caption("GitHub sync is **not configured** — results stay in this session until `GITHUB_TOKEN` is added to Secrets.")
+
+        if "sidebar_councils_text" not in st.session_state:
+            st.session_state["sidebar_councils_text"] = "\n".join(DEFAULT_AUTHORITIES)
+
+        if st.button("Fetch all ~417 live PlanIt authorities", use_container_width=True):
+            with st.spinner("Loading full UK authority directory from PlanIt..."):
+                live_list = get_all_uk_authorities()
+                st.session_state["sidebar_councils_text"] = "\n".join(live_list)
+                st.success(f"Loaded {len(live_list)} UK planning authorities.")
+
+        source = st.multiselect("Data sources", ["PlanIt", "Planning Data UK"], default=["PlanIt", "Planning Data UK"])
+        days = st.slider("Look back (days — up to 5 years)", 7, 1825, 30, 7)
+        councils_text = st.text_area("Planning authorities (one per line)", height=180, key="sidebar_councils_text")
+        councils = [x.strip() for x in councils_text.splitlines() if x.strip()]
+        st.caption(f"{len(councils):,} planning authorities selected.")
+        if st.button("Run collection now", type="primary", use_container_width=True):
+            if not source:
+                st.error("Select at least one source.")
+            else:
+                with st.spinner(f"Collecting from {len(councils):,} authorities. Multi-year or UK-wide pulls may take several minutes..."):
+                    try:
+                        result = sync_sources(source, councils, days)
+                        st.success(f"Collection complete. Retrieved {result['fetched']:,} records across {result['authorities_queried']:,} authorities; saved {result['saved']:,}.")
+                        if result["errors"]:
+                            st.warning(f"{len(result['errors'])} authority/source requests returned errors.")
+                        if has_gh_token:
+                            with st.spinner("Saving updated CSV permanently to GitHub..."):
+                                ok, msg = push_csv_to_github()
+                                if ok:
+                                    st.success(msg)
+                                else:
+                                    st.error(msg)
+                    except Exception as e:
+                        st.error(f"Collection failed: {e}")
+
+st.title("UK Planning Intelligence")
+st.caption("Planning application monitoring for warehouse, logistics and industrial development")
+
+if df.empty:
+    c1, c2 = st.columns(2)
+    c1.metric("Applications stored", "0")
+    c2.metric("Last collected", stats["last_sync"] or "Not yet")
+    st.divider()
+    st.info(
+        "No applications stored yet. Trigger the **Daily UK Planning Scrape** workflow in your GitHub repository's "
+        "**Actions** tab, or open **Run ad-hoc collection** in the sidebar to test immediately."
     )
-    if result["errors"]:
-        print("All errors:")
-        for err in result["errors"]:
-            print(" -", err)
+    st.stop()
+
+qp_sort = st.query_params.get("sort")
+qp_dir = st.query_params.get("dir")
+if qp_sort is not None:
+    sort_sig = f"{qp_sort}|{qp_dir}"
+    if sort_sig != st.session_state["last_qp_sort"]:
+        st.session_state["last_qp_sort"] = sort_sig
+        if qp_sort in SORT_OPTIONS:
+            st.session_state["sort_by"] = qp_sort
+        st.session_state["sort_dir"] = DIR_OPTIONS[1] if qp_dir == "asc" else DIR_OPTIONS[0]
+        st.session_state["selected_lead_idx"] = 0
+        st.session_state.pop("lead_detail_dropdown", None)
+
+filtered = df.copy()
+if query:
+    mask = filtered.fillna("").astype(str).apply(lambda col: col.str.contains(query, case=False, regex=False)).any(axis=1)
+    filtered = filtered[mask]
+if statuses:
+    filtered = filtered[filtered["status"].isin(statuses)]
+if council_filter:
+    filtered = filtered[filtered["council"].isin(council_filter)]
+if min_score > 0:
+    filtered = filtered[filtered["tgw_score"] >= min_score]
+
+if date_from > date_to:
+    st.warning("'Submitted from' date is after 'Submitted to' date — adjust dates in the sidebar or click Clear date filters.")
+elif date_from > default_min_date or date_to < default_max_date:
+    filtered = filtered[
+        filtered["_submitted_dt"].notna()
+        & (filtered["_submitted_dt"] >= date_from)
+        & (filtered["_submitted_dt"] <= date_to)
+    ]
+
+has_area = filtered["floor_area_sqft"].notna() & (filtered["floor_area_sqft"] > 0)
+
+if only_with_area or min_sqft > 0 or max_sqft > 0:
+    filtered = filtered[has_area]
+
+if min_sqft > 0 and max_sqft > 0 and min_sqft > max_sqft:
+    st.warning("'Min floor area' is greater than 'Max floor area' — adjust values in the sidebar or click Clear floor area filters.")
+
+if selected_bands:
+    filtered = filtered[filtered["size_band"].isin(selected_bands)]
+if min_sqft > 0:
+    filtered = filtered[filtered["floor_area_sqft"] >= min_sqft]
+if max_sqft > 0:
+    filtered = filtered[filtered["floor_area_sqft"] <= max_sqft]
+
+councils_total = int(df["council"].dropna().nunique())
+
+c1, c2, c3 = st.columns(3)
+c1.metric("Applications stored", f"{len(df):,}")
+c2.metric("Planning authorities", f"{councils_total:,}")
+c3.metric("Last collected", stats["last_sync"] or "Not yet")
+
+st.divider()
+
+hdr_left, hdr_right = st.columns([4, 1])
+with hdr_left:
+    st.subheader("Application pipeline")
+with hdr_right:
+    st.button(
+        "🔄 Reset page to default",
+        key="btn_reset_whole_page",
+        on_click=reset_whole_page,
+        args=(default_min_date, default_max_date),
+        use_container_width=True,
+        help="Clear all sidebar filters and reset sorting & selected lead.",
+    )
+
+sort_by = st.session_state.get("sort_by", SORT_OPTIONS[0])
+sort_dir = st.session_state.get("sort_dir", DIR_OPTIONS[0])
+is_ascending = sort_dir == DIR_OPTIONS[1]
+sort_col_map = {
+    "Submitted date": ["_submitted_ts", "tgw_score", "floor_area_sqft"],
+    "TGW score": ["tgw_score", "floor_area_sqft", "_submitted_ts"],
+    "Area (sq ft)": ["floor_area_sqft", "tgw_score", "_submitted_ts"],
+    "Area (sq m)": ["floor_area_sqm", "tgw_score", "_submitted_ts"],
+}
+sort_cols = sort_col_map.get(sort_by, ["_submitted_ts", "tgw_score", "floor_area_sqft"])
+sort_asc_list = [is_ascending] + [False] * (len(sort_cols) - 1)
+
+display_df = (
+    filtered.sort_values(sort_cols, ascending=sort_asc_list, na_position="last")
+    .drop(columns=["_submitted_dt", "_submitted_ts"], errors="ignore")
+    .reset_index(drop=True)
+)
+
+known_areas_filtered = display_df["floor_area_sqft"].dropna()
+known_areas_filtered = known_areas_filtered[known_areas_filtered > 0]
+order_label = "ascending" if is_ascending else "descending"
+
+st.caption(
+    f"Showing **{len(display_df):,}** of **{len(df):,}** stored applications ({len(known_areas_filtered):,} with stated area) · "
+    f"Sorted by **{sort_by}** ({order_label}). "
+    "Click **Submitted**, **TGW score**, **Area (sq ft)**, or **Area (sq m)** column headers to sort; click a row to view **Lead detail** below."
+)
+
+if "selected_lead_idx" not in st.session_state:
+    st.session_state["selected_lead_idx"] = 0
+if "last_qp_lead" not in st.session_state:
+    st.session_state["last_qp_lead"] = None
+
+choices = [
+    (
+        f"#{idx + 1} | Score {int(r.get('tgw_score', 0))} | {r.get('reference', '')} | {r.get('address', '')} | {int(r['floor_area_sqft']):,} sq ft"
+        if pd.notna(r.get("floor_area_sqft")) and r.get("floor_area_sqft", 0) > 0
+        else f"#{idx + 1} | Score {int(r.get('tgw_score', 0))} | {r.get('reference', '')} | {r.get('address', '')} | area n/a"
+    )
+    for idx, r in display_df.iterrows()
+]
+
+qp_lead = st.query_params.get("lead")
+if qp_lead is not None and qp_lead != st.session_state["last_qp_lead"]:
+    st.session_state["last_qp_lead"] = qp_lead
+    try:
+        parsed_idx = int(qp_lead)
+        if 0 <= parsed_idx < len(display_df):
+            st.session_state["selected_lead_idx"] = parsed_idx
+            if choices:
+                st.session_state["lead_detail_dropdown"] = choices[parsed_idx]
+    except ValueError:
+        pass
+
+if not display_df.empty:
+    if st.session_state["selected_lead_idx"] >= len(display_df):
+        st.session_state["selected_lead_idx"] = 0
+
+    render_pipeline_table(display_df, st.session_state["selected_lead_idx"], sort_by, is_ascending)
+
+    st.subheader("Lead detail")
+    if st.session_state.get("lead_detail_dropdown") not in choices:
+        st.session_state["lead_detail_dropdown"] = choices[st.session_state["selected_lead_idx"]]
+
+    def _on_dropdown_change():
+        chosen = st.session_state.get("lead_detail_dropdown")
+        if chosen in choices:
+            st.session_state["selected_lead_idx"] = choices.index(chosen)
+            st.query_params.pop("lead", None)
+            st.session_state["last_qp_lead"] = None
+
+    st.selectbox(
+        "Selected application (click any row in the table above or choose here)",
+        choices,
+        key="lead_detail_dropdown",
+        on_change=_on_dropdown_change,
+    )
+
+    active_idx = st.session_state["selected_lead_idx"]
+    row = display_df.iloc[active_idx]
+
+    st.caption(
+        f"Showing row **#{active_idx + 1}** of **{len(display_df):,}** · Reference: **{row.get('reference', 'N/A')}**"
+    )
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown(f"**{row.get('description', '')}**")
+        st.write("Council:", row.get("council", ""))
+        st.write("Submitted:", row.get("submitted_date", ""))
+        st.write("Status:", row.get("status", ""))
+        st.write("Matched keywords:", row.get("matched_keywords", ""))
+    with right:
+        st.metric("TGW automation score", f"{int(row.get('tgw_score', 0))} / 100")
+        area_val = row.get("floor_area_sqft")
+        if pd.notna(area_val) and area_val > 0:
+            sqm_val = area_val / 10.7639
+            st.metric(
+                "Extracted floor area",
+                f"{area_val:,.0f} sq ft",
+                delta=f"{sqm_val:,.0f} sq m · {row.get('size_band', '')}",
+                delta_color="off",
+            )
+        else:
+            st.write("Floor area: Not stated in summary text")
+        if row.get("source_url"):
+            st.link_button("Open original application", row["source_url"])
+        st.write("Source:", row.get("source", ""))
+
+    st.divider()
+    csv = display_df.to_csv(index=False).encode("utf-8")
+    st.download_button("Download filtered applications (CSV)", csv, "uk_planning_applications.csv", "text/csv")
+
+st.caption("UK Planning Intelligence · v0.3 (Nationwide UK Coverage) · Verify every lead against the original council register.")
